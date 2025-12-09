@@ -88,7 +88,7 @@ class _NetworkManagerState extends ConsumerState<NetworkManager> {
 
 class NetworkService {
   final Connectivity _connectivity = Connectivity();
-  final InternetConnectionChecker _connectionChecker = InternetConnectionChecker();
+  final InternetConnectionChecker _connectionChecker = InternetConnectionChecker.instance;
 
   // Check if device has any network connection
   Future<bool> hasNetworkConnection() async {
