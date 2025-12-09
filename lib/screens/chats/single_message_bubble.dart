@@ -1006,7 +1006,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            DateFormat('HH:mm').format(widget.message.sentAt
+                            DateFormat('HH:mm a').format(widget.message.sentAt
                                 .toLocal()),
                             style: TextStyle(
                               fontSize: 10,

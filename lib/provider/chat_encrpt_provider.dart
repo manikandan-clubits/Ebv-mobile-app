@@ -117,68 +117,93 @@ class ChatKeysNotifier extends StateNotifier<ChatKeysState> {
   }
 
   // Get receiver chat keys
-  Future<void> getReceiverChatKeys([int? recvId]) async {
-    print("callgetReceiverChatKeys");
+  Future<void> getReceiverChatKeys(dynamic receiverId) async {
     try {
-      state = state.copyWith(isLoading: true, error: null);
+      // Convert receiverId to int
+      final int receiverIdInt;
+      if (receiverId is int) {
+        receiverIdInt = receiverId;
+      } else if (receiverId is String) {
+        receiverIdInt = int.tryParse(receiverId) ?? 0;
+      } else {
+        receiverIdInt = int.tryParse(receiverId.toString()) ?? 0;
+      }
 
-      final response = await ApiService()
-          .post('/chat/users/getRecieversChatKeys', {'recvId': recvId});
+      if (receiverIdInt <= 0) {
+        throw Exception('Invalid receiver ID: $receiverId');
+      }
 
+      print('🔑 Fetching chat keys for receiver: $receiverIdInt');
+
+      final response = await ApiService().post(
+        '/chat/users/getRecieversChatKeys',
+        {'recvId': receiverIdInt},
+      );
+
+      if (response.data == null) {
+        throw Exception('No response data received');
+      }
+
+      print('🔑 Raw response: ${response.data}');
+
+      // Handle encrypted response
+      dynamic result = response.data;
       final encryptedData = response.data['encryptedData'];
       final iv = response.data['iv'];
 
-      if (encryptedData == null || iv == null) {
-        throw Exception('Missing encrypted data or IV');
+      if (encryptedData != null && iv != null) {
+        print('🔑 Decrypting encrypted response...');
+        result = ApiService().decryptData(encryptedData, iv);
+        print('🔑 Decrypted result: $result');
       }
 
-      final result = ApiService().decryptData(encryptedData, iv);
+      // Try different response structures
+      dynamic currentUser;
 
-      final requestedUser = result["keys"]?['requestedUser'];
-      print("requestedUser$requestedUser");
-
-      if (requestedUser?['publicKey'] != null) {
-        final receiverKey = ReceiverPublicKey(
-          recvId: recvId!,
-          publicKey: requestedUser['publicKey'],
-        );
-
-        print("receiverKeydata${receiverKey.publicKey}");
-        // Update receiver keys map
-        final updatedReceiverKeys = Map<String, ReceiverPublicKey>.from(state.receiverKeys);
-        updatedReceiverKeys[recvId.toString()] = receiverKey;
-
-        state = state.copyWith(
-          receiverKeys: updatedReceiverKeys,
-          isLoading: false,
-        );
-
-        if (kDebugMode) {
-          print('Receiver keys stored for user: $recvId');
+      if (result is Map && result.containsKey('keys')) {
+        currentUser = result['keys']?['requestedUser'];
+      } else if (result is Map && result.containsKey('requestedUser')) {
+        currentUser = result['requestedUser'];
+      } else if (result is Map && (result.containsKey('publicKey') || result.containsKey('PublicKey'))) {
+        currentUser = result;
+      } else if (result is List && result.isNotEmpty) {
+        final firstItem = result[0];
+        if (firstItem is Map) {
+          currentUser = firstItem;
         }
-      } else {
-        // Remove if no keys found
-        final updatedReceiverKeys =
-            Map<String, ReceiverPublicKey>.from(state.receiverKeys);
-        updatedReceiverKeys.remove(recvId.toString());
-
-        state = state.copyWith(
-          receiverKeys: updatedReceiverKeys,
-          isLoading: false,
-        );
-        throw Exception('Missing public key data in response');
       }
-    } catch (error) {
-      // Remove receiver key on error
-      final updatedReceiverKeys =
-          Map<String, ReceiverPublicKey>.from(state.receiverKeys);
-      updatedReceiverKeys.remove(recvId.toString());
 
-      state = state.copyWith(
-        receiverKeys: updatedReceiverKeys,
-        error: 'Failed to fetch receiver keys: ${error.toString()}',
-        isLoading: false,
-      );
+      print('🔑 Extracted user data: $currentUser');
+
+      // Get public key from different possible field names
+      final publicKey = currentUser?['publicKey'] ??
+          currentUser?['PublicKey'] ??
+          currentUser?['Public_Key'] ??
+          currentUser?['public_key'];
+
+      if (publicKey != null && publicKey is String && publicKey.isNotEmpty) {
+        final String keyString = receiverIdInt.toString();
+
+        // Check what type your state expects
+        // If it expects ReceiverPublicKey, use that
+        state = state.copyWith(
+          receiverKeys: {
+            ...state.receiverKeys,
+            keyString: ReceiverPublicKey(  // Changed to ReceiverPublicKey
+              publicKey: publicKey, recvId: receiverIdInt,
+            ),
+          },
+        );
+
+        print('✅ Successfully stored receiver key for user $receiverIdInt');
+      } else {
+        print('⚠️ Could not find valid public key in response');
+        print('⚠️ CurrentUser data: $currentUser');
+        throw Exception('Missing or invalid public key in response');
+      }
+    } catch (e, stackTrace) {
+      print('❌ Error fetching receiver chat keys: $e');
+      print('❌ Stack trace: $stackTrace');
       rethrow;
     }
   }
