@@ -1,11 +1,9 @@
-
 import 'package:ebv/screens/chats/single_chat_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/material.dart';
 import '../../models/chat_model.dart';
 import '../../provider/chat_provider.dart';
 import 'package:intl/intl.dart';
-
 
 class ChatListItem extends ConsumerWidget {
   final ChatUser chat;
@@ -27,7 +25,7 @@ class ChatListItem extends ConsumerWidget {
     chatMessages.sort((a, b) => b.sentAt.compareTo(a.sentAt));
 
     final lastMessage = chatMessages.isNotEmpty ? chatMessages.first : null;
-    final lastMessageContent =
+    final String lastMessageContent =
         lastMessage?.content ?? chat.lastMessage ?? 'Start a conversation';
     final lastMessageTime = lastMessage?.sentAt ?? chat.lastSeen;
 
@@ -56,18 +54,17 @@ class ChatListItem extends ConsumerWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(20),
           onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => ChatScreen(
-                    chatId: chat.chatID!.toString(),
-                    chatName:
-                    chat.firstName.isNotEmpty ? chat.firstName : 'Unknown',
-                    chat: chat,
-
-                  ),
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => ChatScreen(
+                  chatId: chat.chatID!.toString(),
+                  chatName:
+                      chat.firstName.isNotEmpty ? chat.firstName : 'Unknown',
+                  chat: chat,
                 ),
-              );
+              ),
+            );
           },
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -92,9 +89,11 @@ class ChatListItem extends ConsumerWidget {
                         backgroundColor: Colors.white,
                         child: CircleAvatar(
                           radius: 44,
-                          backgroundImage: chat.profilePicture.toString().isNotEmpty
-                              ? NetworkImage(chat.profilePicture.toString())
-                              : AssetImage('assets/images/profile.png') as ImageProvider,
+                          backgroundImage:
+                              chat.profilePicture.toString().isNotEmpty
+                                  ? NetworkImage(chat.profilePicture.toString())
+                                  : AssetImage('assets/images/profile.png')
+                                      as ImageProvider,
                         ),
                       ),
                     ),

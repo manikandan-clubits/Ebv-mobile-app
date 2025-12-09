@@ -81,6 +81,17 @@ class GroupEncryptedMessage {
   });
 }
 
+
+class ReceiverKeys {
+  final String publicKey;
+  final int receiverId; // Store as int
+
+  ReceiverKeys({
+    required this.publicKey,
+    required this.receiverId,
+  });
+}
+
 class GroupPublicKey {
   final int userId;
   final String publicKey;

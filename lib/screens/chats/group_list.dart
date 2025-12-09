@@ -183,6 +183,8 @@ class _GroupListScreenState extends ConsumerState<GroupListScreen> {
     await chatNotifier.loadGroups();
   }
 
+
+
   Widget _buildLoadingState() {
     return Center(
       child: Column(

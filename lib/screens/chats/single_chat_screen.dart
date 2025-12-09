@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsax/iconsax.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 import '../../models/chat_model.dart';
 import '../../provider/chat_encrpt_provider.dart';
 import '../../provider/chat_provider.dart';
@@ -43,6 +44,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   List<PlatformFile> _selectedFiles = [];
   List urls = [];
   bool _isUploading = false;
+
+  final Set<int> _seenMessageIds = {};
 
   @override
   void initState() {
@@ -122,7 +125,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (!_isMounted) return;
       // Verify final state
       _verifyKeysState();
-
     } catch (e, stackTrace) {
       log('Chat keys initialization error: $e');
       log('Stack trace: $stackTrace');
@@ -151,7 +153,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
-  Future<void> _safeGetSenderKeys(ChatKeysNotifier notifier, ChatKeysState state) async {
+  Future<void> _safeGetSenderKeys(
+      ChatKeysNotifier notifier, ChatKeysState state) async {
     try {
       if (state.senderKeys == null) {
         log('📤 Getting sender chat keys...');
@@ -219,12 +222,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       log('📥 Loading messages...');
 
       await ref.read(chatProvider.notifier).loadMessages(
-        widget.chatId,
-        widget.chat!.userID,
-      );
+            widget.chatId,
+            widget.chat!.userID,
+          );
 
       log('✅ Messages loaded successfully');
-
     } catch (e, stackTrace) {
       log('❌ Error loading messages: $e');
       log('Stack trace: $stackTrace');
@@ -258,7 +260,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   void _handleTyping() {
     if (!_isMounted) return;
     _typingTimer?.cancel();
-
   }
 
   @override
@@ -296,8 +297,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     chatNotifier.stopTyping(
       senderId: chatState.currentUserId!,
       senderName: chatState.currentUserName!,
-      receiverId:widget.chat!.userID,
-      groupId:0,
+      receiverId: widget.chat!.userID,
+      groupId: 0,
       isGroupChat: false,
     );
   }
@@ -307,11 +308,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final chatNotifier = ref.read(chatProvider.notifier);
     final chatState = ref.watch(chatProvider);
 
-    if (chatState.currentUserId != null && widget.chat?.userID != null && chatState.currentUserName != null) {
+    if (chatState.currentUserId != null &&
+        widget.chat?.userID != null &&
+        chatState.currentUserName != null) {
       chatNotifier.startTyping(
         senderId: chatState.currentUserId!,
         senderName: chatState.currentUserName!,
-        receiverId: widget.chat!.userID!,
+        receiverId: widget.chat!.userID,
         groupId: null,
         isGroupChat: false,
       );
@@ -331,7 +334,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         _isUploading = true;
       });
       try {
-        urls = await ref.read(chatProvider.notifier).uploadImage(_selectedFiles);
+        urls =
+            await ref.read(chatProvider.notifier).uploadImage(_selectedFiles);
       } catch (e) {
         log('Error uploading files: $e');
         ScaffoldMessenger.of(context).showSnackBar(
@@ -350,15 +354,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (messageContent.isNotEmpty || urls.isNotEmpty) {
       try {
         await ref.read(chatProvider.notifier).sendMessage(
-          currentUserId: chatState.currentUserId!,
-          type: MessageType.text,
-          uploadUrl: urls.isNotEmpty ? urls : [],
-          author: chatState.currentUserName ?? 'User',
-          content: messageContent,
-          receiverId: widget.chat?.userID,
-          chatId: int.tryParse(widget.chatId) ?? 0,
-          selectedFiles: _selectedFiles,
-        );
+              currentUserId: chatState.currentUserId!,
+              type: MessageType.text,
+              uploadUrl: urls.isNotEmpty ? urls : [],
+              author: chatState.currentUserName ?? 'User',
+              content: messageContent,
+              receiverId: widget.chat?.userID,
+              chatId: int.tryParse(widget.chatId) ?? 0,
+              selectedFiles: _selectedFiles,
+            );
 
         // Clear after sending
         _selectedFiles.clear();
@@ -377,7 +381,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   Widget _buildMessage(Message message) {
     final chatState = ref.watch(chatProvider);
     final isMe = message.senderID == chatState.currentUserId;
-
 
     return MessageBubble(
       message: message,
@@ -402,8 +405,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           onEdit: () {
             _editMessage(message);
           },
-          onDelete: (deleteForEveryone) {
-            _deleteMessage(message, deleteForEveryone);
+          onDelete: () {
+            _deleteMessage(message);
           },
           messageContext: context,
         );
@@ -428,12 +431,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   Future<void> _saveEditedMessage(Message message, String newContent) async {
     if (newContent == message.content) return;
 
+    // Ensure we have a valid message ID before attempting edit
+    final int? msgId = message.messageID;
+    if (msgId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to edit: message ID is missing'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     try {
-      final chatState = ref.watch(chatProvider);
       final chatNotifier = ref.read(chatProvider.notifier);
 
       await chatNotifier.editMessage(
-        messageId: message.messageID!,
+        messageId: msgId,
         newContent: newContent,
         receiverId: widget.chat?.userID ?? 0,
         isGroup: false,
@@ -446,6 +460,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ),
       );
     } catch (e) {
+      print('errorcatch $e');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to edit message: $e'),
@@ -455,7 +470,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
-  Future<void> _deleteMessage(Message message, bool deleteForEveryone) async {
+  Future<void> _deleteMessage(Message message) async {
     try {
       final chatNotifier = ref.read(chatProvider.notifier);
       final chatState = ref.watch(chatProvider);
@@ -464,15 +479,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         messageId: message.messageID!,
         receiverId: widget.chat?.userID ?? 0,
         isGroup: false,
-        deleteForEveryone: deleteForEveryone,
       );
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            deleteForEveryone
-                ? 'Message deleted for everyone'
-                : 'Message deleted for you',
+            'Message deleted for you',
           ),
           backgroundColor: Colors.green,
         ),
@@ -487,7 +499,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       );
     }
   }
-
 
   Widget _buildSelectedFilesPreview() {
     if (_selectedFiles.isEmpty) return const SizedBox();
@@ -721,7 +732,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               ),
               if (_selectedFiles.length >= 3)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   decoration: BoxDecoration(
                     color: Colors.orange.shade50,
                     borderRadius: BorderRadius.circular(4),
@@ -788,7 +800,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: Colors.grey.shade50,
                   borderRadius: const BorderRadius.only(
@@ -930,7 +943,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     try {
       FilePickerResult? result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'jpg', 'png', 'jpeg'],
+        allowedExtensions: [
+          'pdf',
+          'doc',
+          'docx',
+          'xls',
+          'xlsx',
+          'txt',
+          'jpg',
+          'png',
+          'jpeg'
+        ],
         allowMultiple: true,
       );
 
@@ -1024,7 +1047,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       color: const Color(0xFF6a11cb).withOpacity(0.1),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(Iconsax.document, color: Color(0xFF6a11cb)),
+                    child:
+                        const Icon(Iconsax.document, color: Color(0xFF6a11cb)),
                   ),
                   title: const Text('Document'),
                   subtitle: Text(
@@ -1082,7 +1106,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               right: 16,
             ),
             decoration: BoxDecoration(
-              color:  Colors.grey.shade100,
+              color: Colors.grey.shade100,
             ),
             child: Row(
               children: [
@@ -1114,19 +1138,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     ),
                     shape: BoxShape.circle,
                   ),
-                  child:  CircleAvatar(
+                  child: CircleAvatar(
                     radius: 44,
-                    backgroundImage: widget.chat!.profilePicture!=null
+                    backgroundImage: widget.chat!.profilePicture != null
                         ? NetworkImage(widget.chat!.profilePicture.toString())
-                        : AssetImage('assets/images/profile.png') as ImageProvider,
+                        : AssetImage('assets/images/profile.png')
+                            as ImageProvider,
                   ),
                 ),
                 const SizedBox(width: 12),
+
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(widget.chatName,
+                      Text(
+                        widget.chatName,
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w600,
@@ -1201,111 +1228,149 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           Expanded(
             child: chatState.chatMsgLoading && chatState.messages.isEmpty
                 ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.deepPurple.withOpacity(0.1),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 60,
+                          height: 60,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.deepPurple.withOpacity(0.1),
+                                blurRadius: 10,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: const CircularProgressIndicator(
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                                Colors.deepPurple),
+                            strokeWidth: 3,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Loading messages',
+                          style: TextStyle(
+                            fontSize: 16,
+                            color: Colors.grey.shade600,
+                          ),
                         ),
                       ],
                     ),
-                    child: const CircularProgressIndicator(
-                      valueColor:
-                      AlwaysStoppedAnimation<Color>(Colors.deepPurple),
-                      strokeWidth: 3,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Loading messages',
-                    style: TextStyle(
-                      fontSize: 16,
-                      color: Colors.grey.shade600,
-                    ),
-                  ),
-                ],
-              ),
-            )
+                  )
                 : Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.grey.shade50,
-                    Colors.grey.shade100,
-                  ],
-                ),
-              ),
-              child: Column(
-                children: [
-                  // Typing indicator at the top (since ListView is reversed)
-                  Expanded(
-                    child: messages.isEmpty
-                        ? Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: 120,
-                            height: 120,
-                            decoration: BoxDecoration(
-                              color: Colors.grey.shade100,
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Iconsax.messages_3,
-                              size: 50,
-                              color: Colors.grey,
-                            ),
-                          ),
-                          const SizedBox(height: 24),
-                          Text(
-                            'No messages yet',
-                            style: TextStyle(
-                              fontSize: 18,
-                              color: Colors.black,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            'Send a message to start the conversation',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: Colors.grey,
-                            ),
-                          ),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.grey.shade50,
+                          Colors.grey.shade100,
                         ],
                       ),
-                    )
-                        : ListView.builder(
-                      controller: _scrollController,
-                      reverse: true,
-                      padding: const EdgeInsets.all(16),
-                      itemCount: messages.length,
-                      itemBuilder: (context, index) {
-                        return _buildMessage(messages[index]);
-                      },
+                    ),
+                    child: Column(
+                      children: [
+                        // Typing indicator at the top (since ListView is reversed)
+                        Expanded(
+                          child: chatState.chatMsgLoading &&
+                                  chatState.messages.isEmpty
+                              ? const Center(child: CircularProgressIndicator())
+                              : Container(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Colors.grey.shade50,
+                                        Colors.grey.shade100,
+                                      ],
+                                    ),
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      Expanded(
+                                        child: messages.isEmpty
+                                            ? Center(
+                                                child: Column(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment.center,
+                                                  children: [
+                                                    Container(
+                                                      width: 120,
+                                                      height: 120,
+                                                      decoration: BoxDecoration(
+                                                        color: Colors
+                                                            .grey.shade100,
+                                                        shape: BoxShape.circle,
+                                                      ),
+                                                      child: const Icon(
+                                                        Iconsax.messages_3,
+                                                        size: 50,
+                                                        color: Colors.grey,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 24),
+                                                    Text(
+                                                      'No messages yet',
+                                                      style: TextStyle(
+                                                        fontSize: 18,
+                                                        color: Colors.black,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 12),
+                                                    Text(
+                                                      'Send a message to start the conversation',
+                                                      style: TextStyle(
+                                                        fontSize: 14,
+                                                        color: Colors.grey,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              )
+                                            : ListView.builder(
+                                                controller: _scrollController,
+                                                reverse: true,
+                                                padding:
+                                                    const EdgeInsets.all(16),
+                                                itemCount: messages.length,
+                                                itemBuilder: (context, index) {
+                                                  final message =
+                                                      messages[index];
+                                                  final isSender = message
+                                                          .senderID ==
+                                                      chatState.currentUserId;
+
+                                                  return _buildMessageWithSeenDetector(
+                                                    message: message,
+                                                    isSender: isSender,
+                                                    index: index,
+                                                  );
+                                                },
+                                              ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
-            ),
           ),
           _buildSelectedFilesPreview(),
 
-            SizedBox(height: 15,),
-            if(chatState.typingStatus.toString().isNotEmpty && chatState.typingStatus!=null)
+          SizedBox(
+            height: 15,
+          ),
+          if (chatState.typingStatus.toString().isNotEmpty &&
+              chatState.typingStatus != null)
             Align(
                 alignment: Alignment.centerLeft,
                 child: Padding(
@@ -1334,8 +1399,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           color: Colors.black,
                           shape: BoxShape.circle,
                         ),
-                        child:
-                             const Icon(
+                        child: const Icon(
                           Iconsax.add,
                           size: 20,
                           color: Colors.white,
@@ -1361,17 +1425,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 maxLines: null,
                                 enabled: !_isUploading,
                                 onChanged: (value) {
+                                  _startTyping();
                                   if (_messageController.text.isNotEmpty) {
-                                    _startTyping();
-                                  }else {
+                                    // _startTyping();
+                                  } else {
                                     _stopTyping();
                                   }
                                 },
                                 decoration: InputDecoration(
-                                  hintText: _isUploading ? 'Uploading...' : 'Type a message...',
+                                  hintText: _isUploading
+                                      ? 'Uploading...'
+                                      : 'Type a message...',
                                   border: InputBorder.none,
                                   hintStyle: TextStyle(
-                                    color: _isUploading ? Colors.grey.shade400 : Colors.grey,
+                                    color: _isUploading
+                                        ? Colors.grey.shade400
+                                        : Colors.grey,
                                   ),
                                 ),
                                 onSubmitted: (_) => _sendMessage(),
@@ -1389,23 +1458,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       width: 48,
                       height: 48,
                       child: FloatingActionButton(
-                        onPressed:  _sendMessage,
-                        backgroundColor:  Colors.deepPurple,
+                        onPressed: _sendMessage,
+                        backgroundColor: Colors.deepPurple,
                         elevation: 0,
                         child: _isUploading
                             ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                          ),
-                        )
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                      Colors.white),
+                                ),
+                              )
                             : const Icon(
-                          Iconsax.send_2,
-                          color: Colors.white,
-                          size: 20,
-                        ),
+                                Iconsax.send_2,
+                                color: Colors.white,
+                                size: 20,
+                              ),
                       ),
                     ),
                   ],
@@ -1417,14 +1487,89 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ),
     );
   }
-}
 
+  Widget _buildMessageWithSeenDetector({
+    required Message message,
+    required bool isSender,
+    required int index,
+  }) {
+    final chatNotifier = ref.read(chatProvider.notifier);
+    final chatState = ref.watch(chatProvider);
+
+    if (isSender ||
+        message.isSeenByReceiver ||
+        _seenMessageIds.contains(message.messageID)) {
+      return _buildMessage(message);
+    }
+
+    return VisibilityDetector(
+      key: Key('message_${message.messageID}'),
+      onVisibilityChanged: (info) {
+        print("visibilityDetect");
+        final currentUserId = chatState.currentUserId;
+        if (info.visibleFraction >= 0.5 &&
+            currentUserId != null &&
+            currentUserId == message.receiverID &&
+            !message.isSeenByReceiver &&
+            !_seenMessageIds.contains(message.messageID)) {
+          // Add to seen set (prevents duplicate processing)
+          _seenMessageIds.add(message.messageID!);
+
+          chatNotifier.socket.emit('messageSeen', {
+            'message': message,
+            'ReceiverId': message.receiverID,
+            'SenderId': message.senderID,
+          });
+
+          // 2. Update message locally (same as React: messageContent.IsSeenByReceiver = true)
+          chatNotifier.updateMessageSeenStatus(
+            messageId: message.messageID!,
+            isSeenByReceiver: true,
+          );
+
+          _markAllMessagesFromSenderAsSeenIfNeeded(
+            senderId: message.senderID,
+            receiverId: message.receiverID,
+          );
+        }
+      },
+      child: _buildMessage(message),
+    );
+  }
+
+  Future<void> _markAllMessagesFromSenderAsSeenIfNeeded({
+    required int senderId,
+    required int receiverId,
+  }) async {
+    try {
+      final chatNotifier = ref.read(chatProvider.notifier);
+      final chatState = ref.watch(chatProvider);
+
+      // Check if there are any other unread messages from this sender
+      final hasOtherUnreadMessages = chatState.messages.any((msg) {
+        return msg.senderID == senderId &&
+            msg.receiverID == receiverId &&
+            !msg.isSeenByReceiver;
+      });
+
+      if (hasOtherUnreadMessages) {
+        // This will call API and emit socket event
+        await chatNotifier.markAllMessagesFromSenderAsSeen(
+          senderId: senderId,
+          receiverId: receiverId,
+        );
+      }
+    } catch (e) {
+      print("⚠️ Could not mark all messages as seen: $e");
+    }
+  }
+}
 
 class SimpleMessageOptionsPopup extends StatelessWidget {
   final Message message;
   final bool isMyMessage;
   final Function() onEdit;
-  final Function(bool) onDelete;
+  final Function() onDelete;
   final BuildContext messageContext;
 
   const SimpleMessageOptionsPopup({
@@ -1477,22 +1622,6 @@ class SimpleMessageOptionsPopup extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Column(
                       children: [
-                        // // Copy
-                        // _buildMenuItem(
-                        //   icon: Iconsax.copy,
-                        //   label: 'Copy',
-                        //   onTap: onCopy,
-                        //   color: Colors.grey.shade700,
-                        // ),
-                        //
-                        // // Forward
-                        // _buildMenuItem(
-                        //   icon: Iconsax.send_2,
-                        //   label: 'Forward',
-                        //   onTap: onForward,
-                        //   color: Colors.grey.shade700,
-                        // ),
-
                         // Edit (only for my messages)
                         if (isMyMessage)
                           _buildMenuItem(
@@ -1592,11 +1721,14 @@ class SimpleMessageOptionsPopup extends StatelessWidget {
 
   void _showDeleteOptions(BuildContext context) {
     showDialog(
-      context: messageContext,
+      context: context, // Use context directly, not messageContext
       builder: (context) => DeleteOptionsDialog(
         isMyMessage: isMyMessage,
         message: message,
-        onDelete: onDelete,
+        onDelete: () {
+          // Navigator.pop(context); // Close the dialog first
+          onDelete(); // Then call the original delete function
+        },
       ),
     );
   }
@@ -1605,7 +1737,7 @@ class SimpleMessageOptionsPopup extends StatelessWidget {
 class DeleteOptionsDialog extends StatelessWidget {
   final bool isMyMessage;
   final Message message;
-  final Function(bool) onDelete;
+  final Function() onDelete;
 
   const DeleteOptionsDialog({
     super.key,
@@ -1656,7 +1788,7 @@ class DeleteOptionsDialog extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Choose how you want to delete this message',
+                    'Are you sure you want to delete this message?',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 14,
@@ -1667,7 +1799,7 @@ class DeleteOptionsDialog extends StatelessWidget {
               ),
             ),
 
-            // Options
+            // Options (Delete for me, Delete for everyone)
             Column(
               children: [
                 // Delete for me
@@ -1689,7 +1821,8 @@ class DeleteOptionsDialog extends StatelessWidget {
                   subtitle: const Text('Remove this message from your chat'),
                   onTap: () {
                     Navigator.pop(context);
-                    onDelete(false);
+                    // Pass false for deleteForEveryone
+                    onDelete(); // You might need to pass a parameter here
                   },
                 ),
 
@@ -1710,33 +1843,56 @@ class DeleteOptionsDialog extends StatelessWidget {
                       ),
                     ),
                     title: const Text('Delete for everyone'),
-                    subtitle: const Text('Remove this message for all chat members'),
+                    subtitle:
+                        const Text('Remove this message for all chat members'),
                     onTap: () {
                       Navigator.pop(context);
-                      onDelete(true);
+                      // Pass true for deleteForEveryone
+                      onDelete(); // You might need to pass a parameter here
                     },
                   ),
               ],
             ),
 
-            // Cancel Button
+            // Buttons
             Padding(
               padding: const EdgeInsets.all(16),
-              child: SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => Navigator.pop(context),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.grey.shade100,
-                    foregroundColor: Colors.grey.shade800,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.pop(context),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.grey.shade100,
+                        foregroundColor: Colors.grey.shade800,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                      ),
+                      child: const Text('Cancel'),
                     ),
-                    padding: const EdgeInsets.symmetric(vertical: 16),
                   ),
-                  child: const Text('Cancel'),
-                ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        onDelete(); // Call delete function
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                      ),
+                      child: const Text('Delete'),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -1745,7 +1901,6 @@ class DeleteOptionsDialog extends StatelessWidget {
     );
   }
 }
-
 
 class EditMessageDialog extends StatefulWidget {
   final String initialContent;
