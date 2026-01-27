@@ -1,7 +1,6 @@
 import 'package:ebv/screens/voip/voip_view.dart';
 import 'package:flutter/material.dart';
 import 'package:fluttertoast/fluttertoast.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 
 class DialPadScreen extends StatefulWidget {
@@ -112,14 +111,7 @@ class _DialPadScreenState extends State<DialPadScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'VOIP DIALPAD',
-      theme: ThemeData(
-        primarySwatch: Colors.blue,
-        visualDensity: VisualDensity.adaptivePlatformDensity,
-      ),
-      home: Scaffold(
+    return  Scaffold(
         backgroundColor: Colors.grey[100],
         appBar: AppBar(
           leading: IconButton(onPressed: ()=> Navigator.pop(context), icon: Icon(Icons.arrow_back_ios_new,color: Colors.white,)),
@@ -254,8 +246,7 @@ class _DialPadScreenState extends State<DialPadScreen> {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 
   String _getLettersForNumber(int number) {

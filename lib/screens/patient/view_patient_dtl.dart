@@ -201,7 +201,7 @@ class _ViewPatientDtlState extends ConsumerState<ViewPatientDtl>
   }) {
     return Container(
       key: key,
-      margin: EdgeInsets.symmetric(horizontal:20),
+      margin: EdgeInsets.symmetric(horizontal: 20),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -344,12 +344,20 @@ class _ViewPatientDtlState extends ConsumerState<ViewPatientDtl>
               crossAxisSpacing: 10,
               mainAxisSpacing: 10,
               children: [
-                _buildInfoCard("Age", resident['Age'].toString() ?? "N/A", Icons.cake_rounded),
-                _buildInfoCard("Phone", resident['mobileNumber'].toString() ?? "N/A", Icons.phone_rounded),
-                _buildInfoCard("Email", resident['email'] ?? "N/A", Icons.email_rounded),
-                _buildInfoCard("Marital Status", resident['maritalStatus'] ?? "N/A", Icons.favorite_rounded),
-                _buildInfoCard("Relationship", resident['relationship'] ?? "N/A", Icons.people_rounded),
-                _buildInfoCard("Hygiene", resident['HygenieSchedule'] ?? "N/A", Icons.cleaning_services_rounded),
+                _buildInfoCard("Age", resident['Age'].toString() ?? "N/A",
+                    Icons.cake_rounded),
+                _buildInfoCard(
+                    "Phone",
+                    resident['mobileNumber'].toString() ?? "N/A",
+                    Icons.phone_rounded),
+                _buildInfoCard(
+                    "Email", resident['email'] ?? "N/A", Icons.email_rounded),
+                _buildInfoCard("Marital Status",
+                    resident['maritalStatus'] ?? "N/A", Icons.favorite_rounded),
+                _buildInfoCard("Relationship",
+                    resident['relationship'] ?? "N/A", Icons.people_rounded),
+                _buildInfoCard("Hygiene", resident['HygenieSchedule'] ?? "N/A",
+                    Icons.cleaning_services_rounded),
               ],
             ),
           ],
@@ -424,10 +432,10 @@ class _ViewPatientDtlState extends ConsumerState<ViewPatientDtl>
         }
         return state.contactInfo != null && !state.contactLoading
             ? FamilyInfoDropdownTable(
-          famInfo: state.contactInfo,
-          onTab: (index, info) {},
-          residentId: 36,
-        )
+                famInfo: state.contactInfo,
+                onTab: (index, info) {},
+                residentId: 36,
+              )
             : _buildEmptyState("No contact information available");
       },
     );
@@ -442,17 +450,17 @@ class _ViewPatientDtlState extends ConsumerState<ViewPatientDtl>
         }
         return state.contactInfo != null
             ? InsuranceDropdownTable(
-          insurance: state.contactInfo,
-          onTab: (index, info) {},
-          patientId: 36,
-        )
+                insurance: state.contactInfo,
+                onTab: (index, info) {},
+                patientId: 36,
+              )
             : _buildEmptyState("No insurance information available");
       },
     );
   }
 
   Widget _buildLoadingState() {
-    return Container(
+    return SizedBox(
       height: 120,
       child: Center(
         child: Column(
@@ -481,7 +489,7 @@ class _ViewPatientDtlState extends ConsumerState<ViewPatientDtl>
   }
 
   Widget _buildEmptyState(String message) {
-    return Container(
+    return SizedBox(
       height: 120,
       child: Center(
         child: Column(
@@ -508,8 +516,6 @@ class _ViewPatientDtlState extends ConsumerState<ViewPatientDtl>
   }
 }
 
-
-
 class FamilyInfoDropdownTable extends StatefulWidget {
   final List<dynamic>? famInfo;
   final void Function(int index, dynamic familyInfo) onTab;
@@ -533,14 +539,12 @@ class _FamilyInfoDropdownTableState extends State<FamilyInfoDropdownTable> {
   @override
   Widget build(BuildContext context) {
     if (widget.famInfo!.isEmpty) {
-      return Center(child: Image.asset(
-          width: 150,
-          height: 100,
-          'assets/images/notfound.png'));
+      return Center(
+          child: Image.asset(
+              width: 150, height: 100, 'assets/images/notfound.png'));
     }
 
     return Column(
-
       children: [
         ...widget.famInfo!.map((familyInfo) {
           final id = familyInfo['ContactID'] as int;
@@ -558,7 +562,6 @@ class _FamilyInfoDropdownTableState extends State<FamilyInfoDropdownTable> {
                   title: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-
                       Visibility(
                         visible: widget.famInfo!.indexOf(familyInfo) == 0,
                         child: Container(
@@ -566,8 +569,7 @@ class _FamilyInfoDropdownTableState extends State<FamilyInfoDropdownTable> {
                               horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
                             color: const Color(0xFFECFCF2),
-                            border: Border.all(
-                                color: const Color(0xFFAAEFC6)),
+                            border: Border.all(color: const Color(0xFFAAEFC6)),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
@@ -587,21 +589,21 @@ class _FamilyInfoDropdownTableState extends State<FamilyInfoDropdownTable> {
                           Expanded(
                             flex: 2,
                             child: Text(familyInfo['TypeName'] ?? '',
-                                style:
-                                const TextStyle(fontWeight: FontWeight.w500)),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w500)),
                           ),
-
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              // IconButton(
+                              //   icon: const Icon(Icons.mode_edit_outline_outlined,
+                              //       color: Colors.blue),
+                              //   onPressed: () => widget.onTab(widget.famInfo!.indexOf(familyInfo), familyInfo),
+                              // ),
                               IconButton(
-                                icon: const Icon(Icons.mode_edit_outline_outlined,
-                                    color: Colors.blue),
-                                onPressed: () => widget.onTab(widget.famInfo!.indexOf(familyInfo), familyInfo),
-                              ),
-                              IconButton(
-                                icon: Icon(
-                                    isExpanded ? Icons.expand_less : Icons.expand_more),
+                                icon: Icon(isExpanded
+                                    ? Icons.expand_less
+                                    : Icons.expand_more),
                                 onPressed: () {
                                   setState(() {
                                     _expandedItems[id] = !isExpanded;
@@ -611,11 +613,9 @@ class _FamilyInfoDropdownTableState extends State<FamilyInfoDropdownTable> {
                             ],
                           ),
                         ],
-
                       ),
                     ],
                   ),
-
                 ),
                 // Expanded Details
                 if (isExpanded) ...[
@@ -625,7 +625,6 @@ class _FamilyInfoDropdownTableState extends State<FamilyInfoDropdownTable> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-
                         _DetailRow(
                           icon: Icons.email,
                           label: 'Door',
@@ -656,13 +655,10 @@ class _FamilyInfoDropdownTableState extends State<FamilyInfoDropdownTable> {
             ),
           );
         }),
-
       ],
     );
   }
 }
-
-
 
 class InsuranceDropdownTable extends StatefulWidget {
   final List<dynamic>? insurance;
@@ -677,8 +673,7 @@ class InsuranceDropdownTable extends StatefulWidget {
   });
 
   @override
-  State<InsuranceDropdownTable> createState() =>
-      _InsuranceDropdownTableState();
+  State<InsuranceDropdownTable> createState() => _InsuranceDropdownTableState();
 }
 
 class _InsuranceDropdownTableState extends State<InsuranceDropdownTable> {
@@ -687,10 +682,9 @@ class _InsuranceDropdownTableState extends State<InsuranceDropdownTable> {
   @override
   Widget build(BuildContext context) {
     if (widget.insurance!.isEmpty) {
-      return Center(child: Image.asset(
-          width: 150,
-          height: 100,
-          'assets/images/notfound.png'));
+      return Center(
+          child: Image.asset(
+              width: 150, height: 100, 'assets/images/notfound.png'));
     }
 
     return Column(
@@ -711,7 +705,6 @@ class _InsuranceDropdownTableState extends State<InsuranceDropdownTable> {
                   title: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-
                       Visibility(
                         visible: widget.insurance!.indexOf(insurance) == 0,
                         child: Container(
@@ -719,8 +712,7 @@ class _InsuranceDropdownTableState extends State<InsuranceDropdownTable> {
                               horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
                             color: const Color(0xFFECFCF2),
-                            border: Border.all(
-                                color: const Color(0xFFAAEFC6)),
+                            border: Border.all(color: const Color(0xFFAAEFC6)),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
@@ -740,21 +732,21 @@ class _InsuranceDropdownTableState extends State<InsuranceDropdownTable> {
                           Expanded(
                             flex: 2,
                             child: Text('Insurance1',
-                                style:
-                                const TextStyle(fontWeight: FontWeight.w500)),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w500)),
                           ),
-
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              // IconButton(
+                              //   icon: const Icon(Icons.mode_edit_outline_outlined,
+                              //       color: Colors.blue),
+                              //   onPressed: () => widget.onTab(widget.insurance!.indexOf(insurance), insurance),
+                              // ),
                               IconButton(
-                                icon: const Icon(Icons.mode_edit_outline_outlined,
-                                    color: Colors.blue),
-                                onPressed: () => widget.onTab(widget.insurance!.indexOf(insurance), insurance),
-                              ),
-                              IconButton(
-                                icon: Icon(
-                                    isExpanded ? Icons.expand_less : Icons.expand_more),
+                                icon: Icon(isExpanded
+                                    ? Icons.expand_less
+                                    : Icons.expand_more),
                                 onPressed: () {
                                   setState(() {
                                     _expandedItems[id] = !isExpanded;
@@ -764,11 +756,9 @@ class _InsuranceDropdownTableState extends State<InsuranceDropdownTable> {
                             ],
                           ),
                         ],
-
                       ),
                     ],
                   ),
-
                 ),
                 // Expanded Details
                 if (isExpanded) ...[
@@ -778,7 +768,6 @@ class _InsuranceDropdownTableState extends State<InsuranceDropdownTable> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-
                         _DetailRow(
                           icon: Icons.email,
                           label: 'Relationship',
@@ -787,7 +776,7 @@ class _InsuranceDropdownTableState extends State<InsuranceDropdownTable> {
                         _DetailRow(
                           icon: Icons.email,
                           label: 'FirstName',
-                          value:  'N/A',
+                          value: 'N/A',
                         ),
                         const SizedBox(height: 8),
                         _DetailRow(
@@ -809,24 +798,20 @@ class _InsuranceDropdownTableState extends State<InsuranceDropdownTable> {
             ),
           );
         }),
-
       ],
     );
   }
 }
 
-
 class _DetailRow extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
-  final bool isEmergency;
 
   const _DetailRow({
     required this.icon,
     required this.label,
     required this.value,
-    this.isEmergency = false,
   });
 
   @override
@@ -850,7 +835,7 @@ class _DetailRow extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w500,
-                    color: isEmergency ? Colors.red : Colors.black,
+                    color: Colors.black,
                   )),
             ],
           ),
@@ -859,4 +844,3 @@ class _DetailRow extends StatelessWidget {
     );
   }
 }
-

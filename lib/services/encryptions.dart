@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:ebv/models/chat_model.dart';
 import 'package:encrypt/encrypt.dart' as encrypt;
 import 'package:pointycastle/asymmetric/api.dart' as pc;
@@ -180,31 +179,33 @@ class EncryptServices {
   }) async {
     try {
       String? encKeyB64;
+      final currentUserIdStr = currentUserId.toString();
 
       // Find the encrypted key for the current user
-      if (messageData.groupReceivers != null) {
-        final receiverKeyObj = messageData.groupReceivers!.firstWhere(
-              (keyObj) {
-            // Convert both to strings for comparison
-            final objReceiverId = keyObj['receiverId']?.toString() ?? '';
-            final currentUserIdStr = currentUserId.toString();
-            return objReceiverId == currentUserIdStr;
-          },
-          orElse: () => {},
-        );
+      if (messageData.groupReceivers != null &&
+          messageData.groupReceivers!.isNotEmpty) {
+        // Use a for loop instead of firstWhere for better error handling
+        for (final keyObj in messageData.groupReceivers!) {
+          // Ensure keyObj is a Map with proper typing
+          final Map<String, dynamic> typedKeyObj =
+              Map<String, dynamic>.from(keyObj);
 
-        if (receiverKeyObj.isNotEmpty) {
-          encKeyB64 = receiverKeyObj['encryptedAesKey']?.toString();
+          final objReceiverId = typedKeyObj['receiverId']?.toString();
+
+          if (objReceiverId == currentUserIdStr) {
+            encKeyB64 = typedKeyObj['encryptedAesKey']?.toString();
+            break;
+          }
         }
       }
 
-      // Also check if I am the sender, then I should use encryptedAesKeyForSender
+      // Also check if I am the sender
       if (encKeyB64 == null &&
-          messageData.senderID.toString() == currentUserId.toString()) {
+          messageData.senderID.toString() == currentUserIdStr) {
         encKeyB64 = messageData.encryptedAesKeyForSender?.toString();
       }
 
-      if (encKeyB64 == null) {
+      if (encKeyB64 == null || encKeyB64.isEmpty) {
         print('No encrypted AES key found for this receiver in group chat.');
         return {'text': 'Unable to display the message...'};
       }
@@ -233,7 +234,7 @@ class EncryptServices {
       );
 
       final encryptedContent =
-      encrypt.Encrypted.fromBase64(messageData.content);
+          encrypt.Encrypted.fromBase64(messageData.content);
       final decryptedContent = aesEncrypter.decrypt(encryptedContent, iv: iv);
 
       return {'text': decryptedContent};
@@ -249,13 +250,21 @@ class EncryptServices {
     var senderId,
   ) async {
     try {
+      print(
+          "encryptedAesKeyForSenderx${m.encryptedAesKeyForSender}${m.encryptedAesKeyForReceiver}");
       final isSender = m.senderID == senderId;
       final encKeyB64 =
           isSender ? m.encryptedAesKeyForSender : m.encryptedAesKeyForReceiver;
 
       if (encKeyB64 == null || encKeyB64.isEmpty) {
+        print('No encrypted AES key found');
         return {'text': 'Unable to display the message...'};
       }
+
+      print('=== DECRYPTION DEBUG ===');
+      print('Encrypted AES key (Base64): $encKeyB64');
+      print('IV: ${m.iv} (length: ${m.iv?.length})');
+      print('Content to decrypt: ${m.content} (length: ${m.content.length})');
 
       // 1. Parse Private Key
       final privateKey = parsePrivateKey(privateKeyRef);
@@ -270,26 +279,281 @@ class EncryptServices {
       final encryptedAesKey = encrypt.Encrypted.fromBase64(encKeyB64);
       final decryptedAesKeyString = rsaEncrypter.decrypt(encryptedAesKey);
 
-      // The decrypted string is a Base64 string of the actual AES key bytes
-      // JS: const aesRaw = Uint8Array.from(atob(aesKeyStr), (c) => c.charCodeAt(0));
-      final aesKeyBytes = base64.decode(decryptedAesKeyString);
+      print('Decrypted AES key string: "$decryptedAesKeyString"');
+      print('Length: ${decryptedAesKeyString.length}');
 
-      // 3. Decrypt Message Content using AES-GCM
-      final aesKey = encrypt.Key(aesKeyBytes);
-      final iv = encrypt.IV.fromBase64(m.iv!);
+      // Check if the decrypted string looks like Base64
+      final base64Regex = RegExp(r'^[A-Za-z0-9+/]+=*$');
+      if (!base64Regex.hasMatch(decryptedAesKeyString)) {
+        print('Decrypted AES key does not look like Base64');
+        return {'text': m.content};
+      }
 
-      final aesEncrypter = encrypt.Encrypter(
-        encrypt.AES(aesKey, mode: encrypt.AESMode.gcm),
-      );
+      // The decrypted string should be Base64 encoded AES key
+      try {
+        final aesKeyBytes = base64.decode(decryptedAesKeyString);
+        print('Decoded AES key bytes length: ${aesKeyBytes.length}');
 
-      final encryptedContent = encrypt.Encrypted.fromBase64(m.content);
-      final decryptedContent = aesEncrypter.decrypt(encryptedContent, iv: iv);
-      print("decryptedContent$decryptedContent");
+        // Validate AES key length
+        if (aesKeyBytes.length != 16 &&
+            aesKeyBytes.length != 24 &&
+            aesKeyBytes.length != 32) {
+          print('Invalid AES key length: ${aesKeyBytes.length} bytes');
+          return {'text': m.content};
+        }
 
-      return {'text': decryptedContent};
+        // 3. Prepare IV - make sure it's valid Base64
+        String ivBase64 = m.iv!;
+        // Check if IV is already Base64 (contains only valid Base64 chars)
+        final ivRegex = RegExp(r'^[A-Za-z0-9+/]+=*$');
+        if (!ivRegex.hasMatch(ivBase64)) {
+          // If IV is not Base64, encode it as Base64
+          print('IV is not Base64, encoding it...');
+          ivBase64 = base64.encode(utf8.encode(ivBase64));
+          print('Encoded IV: $ivBase64');
+        }
+
+        // 4. Prepare content
+        String contentBase64 = m.content;
+        // Check if content is already Base64
+        if (!base64Regex.hasMatch(contentBase64)) {
+          // If content is not Base64, it might already be plaintext
+          print(
+              'Content does not look like Base64, might already be decrypted');
+          return {'text': m.content};
+        }
+
+        // 5. Decrypt Message Content using AES-GCM
+        final aesKey = encrypt.Key(aesKeyBytes);
+        final iv = encrypt.IV.fromBase64(ivBase64);
+
+        print('AES Key length: ${aesKeyBytes.length} bytes');
+        print('IV (Base64): $ivBase64');
+        print('Content (Base64): $contentBase64');
+
+        try {
+          final aesEncrypter = encrypt.Encrypter(
+            encrypt.AES(aesKey, mode: encrypt.AESMode.gcm),
+          );
+
+          final encryptedContent = encrypt.Encrypted.fromBase64(contentBase64);
+
+          // Check if the encrypted content is too short for AES-GCM
+          final encryptedBytes = base64.decode(contentBase64);
+          print('Encrypted content bytes length: ${encryptedBytes.length}');
+
+          // AES-GCM produces ciphertext + authentication tag (usually 16 bytes)
+          if (encryptedBytes.length < 16) {
+            print('Warning: Encrypted content seems too short for AES-GCM');
+          }
+
+          final decryptedContent =
+              aesEncrypter.decrypt(encryptedContent, iv: iv);
+          print("Decrypted content: $decryptedContent");
+
+          return {'text': decryptedContent};
+        } catch (aesError) {
+          print('AES-GCM decryption error: $aesError');
+
+          // Try CBC mode as fallback (if server might be using different mode)
+          try {
+            print('Trying AES-CBC mode as fallback...');
+            final aesEncrypterCBC = encrypt.Encrypter(
+              encrypt.AES(aesKey, mode: encrypt.AESMode.cbc),
+            );
+
+            final encryptedContent =
+                encrypt.Encrypted.fromBase64(contentBase64);
+            final decryptedContent =
+                aesEncrypterCBC.decrypt(encryptedContent, iv: iv);
+            print("CBC Decrypted content: $decryptedContent");
+
+            return {'text': decryptedContent};
+          } catch (cbcError) {
+            print('CBC fallback also failed: $cbcError');
+          }
+
+          return {'text': m.content};
+        }
+      } catch (e) {
+        print('Base64 decode or decryption error: $e');
+        print('Stack trace: ${e.toString()}');
+        return {'text': m.content};
+      }
     } catch (e) {
-      print('Decrypt error: $e');
+      print('Overall decrypt error: $e');
+      print('Stack trace: ${e.toString()}');
       return {'text': 'Unable to display the message...'};
     }
+  }
+
+  static Future<String?> decryptLastMessage({
+    required String encryptedMessageBase64,
+    required String encryptedAesKeyBase64,
+    required String ivBase64,
+    required String privateKeyPem,
+  }) async {
+    try {
+      // Validate inputs
+      if (encryptedMessageBase64.isEmpty ||
+          encryptedAesKeyBase64.isEmpty ||
+          ivBase64.isEmpty ||
+          privateKeyPem.isEmpty) {
+        print(
+            '❌ Empty input parameters: message=${encryptedMessageBase64.isEmpty}, key=${encryptedAesKeyBase64.isEmpty}, iv=${ivBase64.isEmpty}, pem=${privateKeyPem.isEmpty}');
+        return null;
+      }
+
+      // 1. Parse Private Key
+      final privateKey = parsePrivateKey(privateKeyPem);
+
+      // 2. Decrypt AES Key
+      String decryptedAesKeyString;
+      try {
+        final rsaEncrypter = encrypt.Encrypter(encrypt.RSA(
+          privateKey: privateKey,
+          encoding: encrypt.RSAEncoding.OAEP,
+          digest: encrypt.RSADigest.SHA256,
+        ));
+
+        final cleanEncryptedAesKeyBase64 =
+            cleanBase64String(encryptedAesKeyBase64);
+
+        // Manual decode safeguard
+        try {
+          base64.decode(cleanEncryptedAesKeyBase64);
+        } catch (e) {
+          print('❌ Base64 decode failed for AES key: $e');
+          return null;
+        }
+
+        final encryptedAesKey =
+            encrypt.Encrypted.fromBase64(cleanEncryptedAesKeyBase64);
+
+        print('DEBUG: Attempting RSA decryption of AES key...');
+        // This might fail if the AES key wasn't encrypted with this public key
+        decryptedAesKeyString = rsaEncrypter.decrypt(encryptedAesKey);
+        print('DEBUG: RSA decryption successful');
+      } catch (rsaError) {
+        print('❌ RSA decryption of AES key failed: $rsaError');
+        return null;
+      }
+
+      // 3. Decode AES Key Bytes
+      encrypt.Key aesKey;
+      try {
+        final cleanDecryptedAesKeyString =
+            cleanBase64String(decryptedAesKeyString);
+        final aesKeyBytes = base64.decode(cleanDecryptedAesKeyString);
+
+        if (aesKeyBytes.length != 16 &&
+            aesKeyBytes.length != 24 &&
+            aesKeyBytes.length != 32) {
+          print('❌ Invalid AES key length: ${aesKeyBytes.length}');
+          return null;
+        }
+        aesKey = encrypt.Key(aesKeyBytes);
+      } catch (keyError) {
+        print('❌ Failed to decode AES key bytes from string: $keyError');
+        // If the decrypted string is NOT valid base64 (maybe it's raw bytes?), we can try using it directly?
+        // But the protocol seems to be Base64 string.
+        return null;
+      }
+
+      // 4. Prepare IV
+      encrypt.IV iv;
+      try {
+        final cleanIvBase64 = cleanBase64String(ivBase64);
+        iv = encrypt.IV.fromBase64(cleanIvBase64);
+      } catch (ivError) {
+        print('❌ Invalid IV: $ivError');
+        return null;
+      }
+
+      // 5. Decrypt Content
+      try {
+        final cleanEncryptedMessageBase64 =
+            cleanBase64String(encryptedMessageBase64);
+        final encryptedContent =
+            encrypt.Encrypted.fromBase64(cleanEncryptedMessageBase64);
+
+        // Try AES-GCM
+        try {
+          print(
+              'DEBUG: Trying AES-GCM decryption with IV length ${iv.bytes.length}...');
+          final aesEncrypter = encrypt.Encrypter(
+            encrypt.AES(aesKey, mode: encrypt.AESMode.gcm),
+          );
+          final decryptedContent =
+              aesEncrypter.decrypt(encryptedContent, iv: iv);
+          print('✅ AES-GCM decryption successful');
+          return decryptedContent;
+        } catch (gcmError) {
+          print('⚠️ AES-GCM failed: $gcmError. Trying fallback modes...');
+          return _tryOtherAesModes(aesKey, iv, encryptedContent, gcmError);
+        }
+      } catch (contentError) {
+        print('❌ Failed to prepare/decrypt content: $contentError');
+        return null;
+      }
+    } catch (e) {
+      print('❌ Unexpected decryption error: $e');
+      return null;
+    }
+  }
+
+// Helper function to clean base64 strings
+  static String cleanBase64String(String input) {
+    if (input.isEmpty) return input;
+
+    // Remove all whitespace and invalid characters
+    String cleaned = input.replaceAll(RegExp(r'\s'), '');
+
+    // Only keep valid base64 characters
+    cleaned = cleaned.replaceAll(RegExp(r'[^A-Za-z0-9+/=]'), '');
+
+    // Ensure proper padding
+    final paddingNeeded = (4 - (cleaned.length % 4)) % 4;
+    cleaned += '=' * paddingNeeded;
+
+    return cleaned;
+  }
+
+// Fallback function to try other AES modes
+  static String? _tryOtherAesModes(encrypt.Key aesKey, encrypt.IV iv,
+      encrypt.Encrypted encryptedContent, Object gcmError) {
+    print('Trying alternative AES modes...');
+
+    // Try CBC mode
+    try {
+      print('Trying AES-CBC mode...');
+      final aesEncrypterCBC = encrypt.Encrypter(
+        encrypt.AES(aesKey, mode: encrypt.AESMode.cbc),
+      );
+
+      final decryptedContent =
+          aesEncrypterCBC.decrypt(encryptedContent, iv: iv);
+      print('✅ Success with AES-CBC mode!');
+      return decryptedContent;
+    } catch (cbcError) {
+      print('❌ AES-CBC decryption failed: $cbcError');
+    }
+
+    // Try ECB mode (not recommended, but as last resort)
+    try {
+      print('Trying AES-ECB mode...');
+      final aesEncrypterECB = encrypt.Encrypter(
+        encrypt.AES(aesKey, mode: encrypt.AESMode.ecb),
+      );
+
+      final decryptedContent = aesEncrypterECB.decrypt(encryptedContent);
+      print('✅ Success with AES-ECB mode!');
+      return decryptedContent;
+    } catch (ecbError) {
+      print('❌ All AES modes failed');
+      print('Original GCM error: $gcmError');
+    }
+
+    return null;
   }
 }

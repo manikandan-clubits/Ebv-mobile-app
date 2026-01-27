@@ -6,6 +6,8 @@ import 'email_login.dart';
 
 
 class SignInEmailMobileView extends ConsumerStatefulWidget {
+  const SignInEmailMobileView({super.key});
+
 
   @override
   _SignInEmailMobileViewState createState() => _SignInEmailMobileViewState();

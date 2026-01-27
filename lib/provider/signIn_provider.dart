@@ -163,49 +163,90 @@ class SignInNotifier extends StateNotifier<signinState> {
 
       final email = state.loginForm.value['Email']?.toString().trim() ?? '';
       final password = state.loginForm.value['Password']?.toString().trim() ?? '';
-
+      final token = await getFCMToken();
       final Map<String, dynamic> body = {
         "Mobile": "",
         "Email": email,
         "Password": password,
         "IP": "27.4.25.58",
-        "DeviceId": "",
-        "FCMToken": '',
-        "IsMobile": 0
+        "DeviceId": deviceId ?? "",
+        "FCMToken": token ?? "",
+        "IsMobile": 1
       };
 
       log("Request body: $body");
 
-      final response = await ApiService().post(
-        '/user/login',
-        body,
-        encrypt: true,
-      ).timeout(const Duration(seconds: 30));
-
-      if (response.statusCode == 500) {
-        _handleServerError(context,response);
+      dynamic response;
+      try {
+        response = await ApiService().auth(
+          '/user/login',
+          body,
+        ).timeout(const Duration(seconds: 30));
+      } on TimeoutException {
+        if (mounted) {
+          ToastService.showErrorSnackbar(context, 'Request timeout. Please try again.');
+        }
+        return;
+      } catch (e) {
+        log('❌ Auth request error: $e');
+        if (mounted) {
+          ToastService.showErrorSnackbar(context, 'Network error. Please try again.');
+        }
         return;
       }
 
-      if (response.statusCode != 200) {
+      log("response: $response");
+
+      // Handle failed responses from API
+      if (response == null) {
+        log('❌ Response is null');
+        if (mounted) {
+          ToastService.showErrorSnackbar(context, 'No response from server');
+        }
         return;
       }
 
-      if (response.data == null || !response.data.containsKey('encryptedData') || !response.data.containsKey('iv')) {
+      if (response is! Map<String, dynamic>) {
+        log('❌ Response is not a Map: ${response.runtimeType}');
+        if (mounted) {
+          ToastService.showErrorSnackbar(context, 'Invalid server response');
+        }
         return;
       }
 
-      final res = ApiService().decryptData(response.data['encryptedData']!, response.data['iv']!);
-
-      if (res['Status'] == "Success") {
-        await _handleSuccessfulLogin(res, context);
+      // Check for failed status
+      final status = response['status']?.toString().toLowerCase() ?? '';
+      final message = response['message']?.toString() ?? response['Message']?.toString() ?? 'Login failed. Please try again.';
+      
+      if (status == 'failed' || status == 'error') {
+        log('❌ Login API returned error: $message');
+        if (mounted) {
+          ToastService.showErrorSnackbar(context, message);
+        }
+        return;
+      }
+      
+      // Check for Success status (case-insensitive)
+      final responseStatus = response['Status']?.toString() ?? '';
+      if (responseStatus.toLowerCase() == 'success') {
+        log('✅ Login successful, processing response...');
+        if (mounted) {
+          await _handleSuccessfulLogin(response, context);
+        }
       } else {
-        final errorMessage = res['message'] ?? 'Login failed. Please try again.';
-        ToastService.showErrorSnackbar(context,errorMessage.toString());
+        final errorMessage = response['message'] ?? response['Message'] ?? 'Login failed. Please try again.';
+        log('❌ Login failed with status: $responseStatus, message: $errorMessage');
+        if (mounted) {
+          ToastService.showErrorSnackbar(context, errorMessage.toString());
+        }
       }
 
-    } catch (e) {
-      log('Unexpected error in signIn: $e');
+    } catch (e, stackTrace) {
+      log('❌ Unexpected error in signIn: $e');
+      log('Stack trace: $stackTrace');
+      if (mounted) {
+        ToastService.showErrorSnackbar(context, 'An unexpected error occurred: ${e.toString().split('\n').first}');
+      }
     } finally {
       if (mounted) {
         state = state.copyWith(isLoading: false);
@@ -232,27 +273,137 @@ class SignInNotifier extends StateNotifier<signinState> {
 
   Future<void> _handleSuccessfulLogin(
       Map<String, dynamic> response, BuildContext context) async {
-    await StorageServices.delete("userInfo");
-    await StorageServices.delete("accessToken");
-    final userData = response['UserDetails'];
-    final authToken = response['Token'];
+    try {
+      // Extract all required fields with proper null checking
+      final userData = response['UserDetails'];
+      final authToken = response['Token'];
+      final refreshToken = response['RefreshToken'];
 
-    final UserModel newUser = UserModel.fromJson(userData);
-    await StorageServices.write('userInfo', newUser.toJson());
-    await StorageServices.write('accessToken', authToken);
+      log('📦 Extracted from response:');
+      log('  UserDetails: ${userData != null ? 'present' : 'null'}');
+      log('  Token: ${authToken != null ? 'present (${authToken.toString().length} chars)' : 'null'}');
+      log('  RefreshToken: ${refreshToken != null ? 'present (${refreshToken.toString().length} chars)' : 'null'}');
 
-    // Update state
-    state = state.copyWith(
-      isLoading: false,
-      userInfo: newUser,
-      attemptMsg: '',
-    );
+      // Validate all required fields
+      if (userData == null) {
+        throw Exception('UserDetails missing from response');
+      }
+      if (authToken == null) {
+        throw Exception('Token missing from response');
+      }
+      if (authToken.toString().trim().isEmpty) {
+        throw Exception('Token is empty');
+      }
+      if (refreshToken == null) {
+        throw Exception('RefreshToken missing from response');
+      }
+      if (refreshToken.toString().trim().isEmpty) {
+        throw Exception('RefreshToken is empty');
+      }
 
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (context) => SplashScreen()),
+      log('✅ Response validation passed');
+      log('👤 User: ${userData['UserName'] ?? userData['Email'] ?? 'Unknown'}');
+      log('🔐 Tokens received and will be stored');
+
+      // Clear previous data
+      await StorageServices.delete("userInfo");
+      await StorageServices.delete("accessToken");
+      await StorageServices.delete("refreshToken");
+      log('✅ Previous data cleared');
+
+      // Convert and validate UserDetails
+      final Map<String, dynamic> userDetailsMap;
+      if (userData is Map<String, dynamic>) {
+        userDetailsMap = userData;
+      } else if (userData is Map) {
+        userDetailsMap = Map<String, dynamic>.from(userData);
+      } else {
+        throw Exception('UserDetails is in unexpected format: ${userData.runtimeType}');
+      }
+
+      log('✅ UserDetails converted to Map');
+
+      final UserModel newUser = UserModel.fromJson(userDetailsMap);
+      log('✅ UserModel created: ${newUser.userName}');
+      
+      // Store user info
+      await StorageServices.write('userInfo', newUser.toJson());
+      log('✅ User info stored');
+
+      // Store access token
+      final accessTokenStr = authToken.toString().trim();
+      await StorageServices.write('accessToken', accessTokenStr);
+      log('✅ Access token stored (length: ${accessTokenStr.length})');
+
+      // Store refresh token
+      final refreshTokenStr = refreshToken.toString().trim();
+      await StorageServices.write('refreshToken', refreshTokenStr);
+      log('✅ Refresh token stored (length: ${refreshTokenStr.length})');
+
+      // Verify storage
+      final savedUserInfo = await StorageServices.read('userInfo');
+      final savedAccessToken = await StorageServices.read('accessToken');
+      final savedRefreshToken = await StorageServices.read('refreshToken');
+
+      if (savedUserInfo == null || savedAccessToken == null || savedRefreshToken == null) {
+        log('❌ Storage verification failed:');
+        log('  userInfo: ${savedUserInfo != null ? 'OK' : 'MISSING'}');
+        log('  accessToken: ${savedAccessToken != null ? 'OK' : 'MISSING'}');
+        log('  refreshToken: ${savedRefreshToken != null ? 'OK' : 'MISSING'}');
+        throw Exception('Failed to verify storage save');
+      }
+
+      log('✅ Storage verification passed - all data saved correctly');
+
+      // Update state safely
+      if (mounted) {
+        state = state.copyWith(
+          isLoading: false,
+          userInfo: newUser,
+          attemptMsg: '',
+        );
+        log('✅ State updated');
+      }
+
+      // Navigate to home
+      if (context.mounted) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (context) => SplashScreen()),
           (route) => false,
-    );
+        );
+        log('✅ Navigation to SplashScreen initiated');
+      }
+
+      // Show success message
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Login successful! 🎉'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+      
+      log('✅ Login completed successfully');
+    } catch (e, stackTrace) {
+      log('❌ Error in _handleSuccessfulLogin: $e');
+      log('Stack trace:\n$stackTrace');
+      
+      if (mounted) {
+        state = state.copyWith(isLoading: false);
+      }
+      
+      if (context.mounted) {
+        final errorMsg = e.toString().split(':').last.trim();
+        ToastService.showErrorSnackbar(
+          context,
+          'Login processing failed: $errorMsg',
+        );
+      }
+      
+      rethrow;
+    }
   }
 
 
@@ -302,7 +453,7 @@ class SignInNotifier extends StateNotifier<signinState> {
       "Email": emailController.text.trim(),
       "Password": "",
       "IP": "",
-      "DeviceId": deviceId ?? "", // Handle potential null deviceId
+      "DeviceId": deviceId ?? "",
       "FCMToken": token ?? "",
       "IsMobile": 1
     };
@@ -325,48 +476,158 @@ class SignInNotifier extends StateNotifier<signinState> {
     }
   }
 
-  void  verifyOtp(context,var otp) async {
+  void verifyOtp(context, var otp) async {
     state = state.copyWith(isVerifyLoading: true);
     deviceId = await getDeviceId();
+
     Map<String, dynamic> body = {
       "Email": state.mobileOtp!.text.toString().trim(),
-      "Mobile":"",
-      "OTP":otp,
-      "ISLogin": 1
+      "Mobile": "",
+      "OTP": otp,
+      "ISLogin": 1,
+      "IsMobile":1
     };
-    log("body${body.toString()}");
+
+    log("body: ${body.toString()}");
+
     try {
-      final response = await ApiService().post('/user/verify/otp', body, encrypt: true,);
-      final res=  ApiService().decryptData(response.data['encryptedData']!, response.data['iv']);
+      final response = await ApiService().post('/user/verify/otp', body, encrypt: true);
 
-      if (res!=null) {
-        var data = res['UserDetails'];
-        var token = res['Token'];
+      // 1. Decrypt the data
+      final res = ApiService().decryptData(response.data['encryptedData']!, response.data['iv']);
 
-        await StorageServices.delete("userInfo");
-        await StorageServices.delete("token");
+      log("verifyOtp decrypted result: ${res.toString()}");
+      debugPrint("verifyOtp decrypted result: ${res.toString()}");
 
-        UserModel newUser = UserModel.fromJson(data);
+      if (res != null && res is Map<String, dynamic>) {
+        // 2. Check status from response (your response shows "Status: Success")
+        final status = res['Status']?.toString() ?? '';
+        final isSuccess = status.toLowerCase() == 'success';
 
-        await StorageServices.write('userInfo', newUser.toJson());
-        await StorageServices.write('token',token);
+        if (isSuccess) {
+          // 3. Extract data from your specific response format
+          final accessToken = res['Token']?.toString() ?? '';
+          final refreshToken = res['RefreshToken']?.toString() ?? '';
 
-        state = state.copyWith(isVerifyLoading: false);
+          final userData = res['UserDetails'];
+          print("userData$userData");
 
-        Navigator.push(
-            context, MaterialPageRoute(builder: (context) => Home()));
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Otp verified Successfully')),
-        );
-        state = state.copyWith(isVerifyLoading: false);
+          if (accessToken.isEmpty) {
+            throw Exception('Token is missing in response');
+          }
+
+          if (userData == null) {
+            throw Exception('UserDetails are missing in response');
+          }
+
+          // 4. Clear previous data
+          await StorageServices.delete("userInfo");
+          await StorageServices.delete("accessToken");
+          await StorageServices.delete("refreshToken");
+
+          // 5. Convert UserDetails to proper UserModel
+          // Based on your response, UserDetails is a Map with these keys:
+          // UserId, UserGuid, UserName, Email, TwoFactorAuth, RoleId, RoleName, AccountGuid, LocationId, LocationName
+          final Map<String, dynamic> userDetailsMap;
+
+          if (userData is Map<String, dynamic>) {
+            userDetailsMap = userData;
+          } else if (userData is Map) {
+            // Convert from Map<dynamic, dynamic> to Map<String, dynamic>
+            userDetailsMap = Map<String, dynamic>.from(userData);
+          } else {
+            throw Exception('UserDetails is in unexpected format: ${userData.runtimeType}');
+          }
+
+          // 6. Create UserModel and save to storage
+          try {
+            final UserModel newUser = UserModel.fromJson(userDetailsMap);
+
+            // Add any additional fields that might be needed
+            final userJson = newUser.toJson();
+
+            // Also store the privileges if needed
+            final privileges = res['Privilliages'] ?? [];
+            if (privileges is List) {
+              userJson['Privileges'] = privileges;
+            }
+
+            // Save user info
+            await StorageServices.write('userInfo', userJson);
+            print('✅ User info saved: ${newUser.userName} (ID: ${newUser.userID})');
+
+            // Save access token
+            await StorageServices.write('accessToken', accessToken.toString());
+            await StorageServices.write('refreshToken', refreshToken.toString());
+            print('✅ Access token saved (length: ${accessToken.length})');
+
+            // 7. Verify the save worked
+            final savedUserInfo = await StorageServices.read('userInfo');
+            final savedToken = await StorageServices.read('accessToken');
+            // final refreshToken = await StorageServices.read('refreshToken');
+
+            if (savedUserInfo != null && savedToken != null) {
+              print('✅ Storage verification passed');
+
+
+              // 9. Update UI state and navigate
+              state = state.copyWith(
+                isVerifyLoading: false,
+                userInfo: newUser, // If your state has a user field
+              );
+
+              // Navigate to home with clean stack
+              Navigator.pushAndRemoveUntil(
+                context,
+                MaterialPageRoute(builder: (context) => Home()),
+                    (route) => false,
+              );
+
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('OTP verified successfully!'),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+            } else {
+              throw Exception('Failed to verify storage save');
+            }
+          } catch (e) {
+            print('❌ Error creating/saving UserModel: $e');
+            rethrow;
+          }
+        } else {
+          // Handle API error (OTP verification failed)
+          final errorMessage = res['Message']?.toString() ?? 'OTP verification failed';
+          state = state.copyWith(isVerifyLoading: false);
+
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(errorMessage),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
       } else {
         state = state.copyWith(isVerifyLoading: false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['Message'])),
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Invalid response from server'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
-    }  catch (e) {
-      print(e);
+    } catch (e) {
+      print('❌ OTP verification error: $e');
+      print('Stack trace: ${e.toString()}');
       state = state.copyWith(isVerifyLoading: false);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Verification error: ${e.toString().split('\n').first}'),
+          backgroundColor: Colors.red,
+        ),
+      );
     }
   }
 
@@ -389,7 +650,6 @@ class SignInNotifier extends StateNotifier<signinState> {
       if (res['success']) {
         Navigator.push(
             context, MaterialPageRoute(builder: (context) => ChangePassword()));
-
 
         Fluttertoast.showToast(
           msg: "Otp verified Successfully",

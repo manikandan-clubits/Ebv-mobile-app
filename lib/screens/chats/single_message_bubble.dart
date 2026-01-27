@@ -1,4 +1,7 @@
+import 'dart:developer';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:iconsax/iconsax.dart';
 import 'package:intl/intl.dart';
 import 'dart:convert';
@@ -11,7 +14,10 @@ import 'package:path/path.dart' as path;
 import 'package:open_file/open_file.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-class MessageBubble extends StatefulWidget {
+import '../../services/datetime_services.dart';
+import '../../provider/chat_provider.dart';
+
+class MessageBubble extends ConsumerWidget {
   final Message message;
   final bool isMe;
   final bool showAvatar;
@@ -34,12 +40,47 @@ class MessageBubble extends StatefulWidget {
   });
 
   @override
-  State<MessageBubble> createState() => _MessageBubbleState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    return _MessageBubbleContent(
+      message: message,
+      isMe: isMe,
+      showAvatar: showAvatar,
+      showTime: showTime,
+      onLongPress: onLongPress,
+      onTap: onTap,
+      showReply: showReply, // ✅ Pass showReply
+      repliedMessage: repliedMessage, // ✅ Pass repliedMessage
+    );
+  }
 }
 
-class _MessageBubbleState extends State<MessageBubble> {
-  // Loading states
-  bool _isContentLoading = false;
+class _MessageBubbleContent extends StatefulWidget {
+  final Message message;
+  final bool isMe;
+  final bool showAvatar;
+  final bool showTime;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onTap;
+  final bool showReply;
+  final Message? repliedMessage;
+
+  const _MessageBubbleContent({
+    super.key,
+    required this.message,
+    required this.isMe,
+    this.showAvatar = true,
+    this.showTime = true,
+    this.onLongPress,
+    this.onTap,
+    this.showReply = false,
+    this.repliedMessage,
+  });
+
+  @override
+  State<_MessageBubbleContent> createState() => _MessageBubbleContentState();
+}
+
+class _MessageBubbleContentState extends State<_MessageBubbleContent> {
   bool _areAttachmentsLoading = false;
   final Map<String, bool> _attachmentLoadingStates = {};
   final Map<String, File?> _downloadedFiles = {};
@@ -50,17 +91,15 @@ class _MessageBubbleState extends State<MessageBubble> {
     _initializeMessage();
   }
 
-  @override
-  void didUpdateWidget(MessageBubble oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.message != widget.message) {
-      _initializeMessage();
-    }
-  }
+  // @override
+  // void didUpdateWidget(MessageBubble oldWidget) {
+  //   super.didUpdateWidget(oldWidget);
+  //   if (oldWidget.message != widget.message) {
+  //     _initializeMessage();
+  //   }
+  // }
 
   void _initializeMessage() {
-    // Reset loading states
-    _isContentLoading = false;
     _areAttachmentsLoading = false;
     _attachmentLoadingStates.clear();
 
@@ -259,16 +298,15 @@ class _MessageBubbleState extends State<MessageBubble> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) =>
-          AlertDialog(
-            content: Row(
-              children: [
-                CircularProgressIndicator(),
-                SizedBox(width: 16),
-                Expanded(child: Text(message)),
-              ],
-            ),
-          ),
+      builder: (context) => AlertDialog(
+        content: Row(
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(width: 16),
+            Expanded(child: Text(message)),
+          ],
+        ),
+      ),
     );
   }
 
@@ -277,33 +315,32 @@ class _MessageBubbleState extends State<MessageBubble> {
 
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (context) =>
-            Scaffold(
-              appBar: AppBar(
-                title: Text('PDF Viewer'),
-                backgroundColor: Colors.white,
-              ),
-              body: preDownloadedFile != null
-                  ? _buildPdfViewer(preDownloadedFile)
-                  : FutureBuilder<File>(
-                future: _downloadFile(pdfUrl),
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return _buildLoadingState('Loading PDF...');
-                  }
-                  if (snapshot.hasError) {
-                    return _buildErrorState(
-                      'Failed to load PDF',
-                      onRetry: () => viewFiles(pdfUrl),
-                    );
-                  }
-                  if (snapshot.hasData) {
-                    return _buildPdfViewer(snapshot.data!);
-                  }
-                  return _buildErrorState('Unable to load PDF');
-                },
-              ),
-            ),
+        builder: (context) => Scaffold(
+          appBar: AppBar(
+            title: Text('PDF Viewer'),
+            backgroundColor: Colors.white,
+          ),
+          body: preDownloadedFile != null
+              ? _buildPdfViewer(preDownloadedFile)
+              : FutureBuilder<File>(
+                  future: _downloadFile(pdfUrl),
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState == ConnectionState.waiting) {
+                      return _buildLoadingState('Loading PDF...');
+                    }
+                    if (snapshot.hasError) {
+                      return _buildErrorState(
+                        'Failed to load PDF',
+                        onRetry: () => viewFiles(pdfUrl),
+                      );
+                    }
+                    if (snapshot.hasData) {
+                      return _buildPdfViewer(snapshot.data!);
+                    }
+                    return _buildErrorState('Unable to load PDF');
+                  },
+                ),
+        ),
       ),
     );
   }
@@ -327,48 +364,47 @@ class _MessageBubbleState extends State<MessageBubble> {
   void _showImagePreview(String imageUrl) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (context) =>
-            Scaffold(
-              backgroundColor: Colors.black,
-              appBar: AppBar(
-                backgroundColor: Colors.black,
-                leading: IconButton(
-                  icon: Icon(Icons.arrow_back, color: Colors.white),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ),
-              body: FutureBuilder<void>(
-                future: _precacheImage(imageUrl),
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return _buildLoadingState('Loading image...');
-                  }
-                  if (snapshot.hasError) {
-                    return _buildErrorState(
-                      'Failed to load image',
-                      onRetry: () => viewFiles(imageUrl),
-                    );
-                  }
-                  return Center(
-                    child: InteractiveViewer(
-                      panEnabled: true,
-                      minScale: 0.5,
-                      maxScale: 3.0,
-                      child: Image.network(
-                        imageUrl,
-                        fit: BoxFit.contain,
-                        errorBuilder: (context, error, stackTrace) {
-                          return _buildErrorState(
-                            'Failed to load image',
-                            onRetry: () => viewFiles(imageUrl),
-                          );
-                        },
-                      ),
-                    ),
-                  );
-                },
-              ),
+        builder: (context) => Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+            backgroundColor: Colors.black,
+            leading: IconButton(
+              icon: Icon(Icons.arrow_back, color: Colors.white),
+              onPressed: () => Navigator.pop(context),
             ),
+          ),
+          body: FutureBuilder<void>(
+            future: _precacheImage(imageUrl),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return _buildLoadingState('Loading image...');
+              }
+              if (snapshot.hasError) {
+                return _buildErrorState(
+                  'Failed to load image',
+                  onRetry: () => viewFiles(imageUrl),
+                );
+              }
+              return Center(
+                child: InteractiveViewer(
+                  panEnabled: true,
+                  minScale: 0.5,
+                  maxScale: 3.0,
+                  child: Image.network(
+                    imageUrl,
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, error, stackTrace) {
+                      return _buildErrorState(
+                        'Failed to load image',
+                        onRetry: () => viewFiles(imageUrl),
+                      );
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }
@@ -409,48 +445,46 @@ class _MessageBubbleState extends State<MessageBubble> {
 
     showDialog(
       context: context,
-      builder: (context) =>
-          AlertDialog(
-            title: Text('File Options'),
-            content: Text('What would you like to do with "$fileName"?'),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                  _downloadFileWithProgress(fileUrl);
-                },
-                child: Text('Download'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text('Cancel'),
-              ),
-            ],
+      builder: (context) => AlertDialog(
+        title: Text('File Options'),
+        content: Text('What would you like to do with "$fileName"?'),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              _downloadFileWithProgress(fileUrl);
+            },
+            child: Text('Download'),
           ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text('Cancel'),
+          ),
+        ],
+      ),
     );
   }
 
   void _showPermissionDeniedDialog() {
     showDialog(
       context: context,
-      builder: (context) =>
-          AlertDialog(
-            title: Text('Permission Required'),
-            content: Text('Storage permission is required to open files.'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text('Cancel'),
-              ),
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                  openAppSettings();
-                },
-                child: Text('Open Settings'),
-              ),
-            ],
+      builder: (context) => AlertDialog(
+        title: Text('Permission Required'),
+        content: Text('Storage permission is required to open files.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text('Cancel'),
           ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              openAppSettings();
+            },
+            child: Text('Open Settings'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -480,34 +514,32 @@ class _MessageBubbleState extends State<MessageBubble> {
   void _showDownloadSuccessDialog(String filePath) {
     showDialog(
       context: context,
-      builder: (context) =>
-          AlertDialog(
-            title: Text('Download Complete'),
-            content: Text('File saved successfully'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text('OK'),
-              ),
-            ],
+      builder: (context) => AlertDialog(
+        title: Text('Download Complete'),
+        content: Text('File saved successfully'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text('OK'),
           ),
+        ],
+      ),
     );
   }
 
   void _showErrorDialog(String message) {
     showDialog(
       context: context,
-      builder: (context) =>
-          AlertDialog(
-            title: Text('Error'),
-            content: Text(message),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text('OK'),
-              ),
-            ],
+      builder: (context) => AlertDialog(
+        title: Text('Error'),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text('OK'),
           ),
+        ],
+      ),
     );
   }
 
@@ -562,18 +594,14 @@ class _MessageBubbleState extends State<MessageBubble> {
       String fileName = path.basename(uri.path);
 
       if (fileName.isEmpty || fileName == '/') {
-        final timestamp = DateTime
-            .now()
-            .millisecondsSinceEpoch;
+        final timestamp = DateTime.now().millisecondsSinceEpoch;
         final extension = _getFileExtensionFromUrl(url);
         fileName = 'download_$timestamp$extension';
       }
 
       return fileName;
     } catch (e) {
-      final timestamp = DateTime
-          .now()
-          .millisecondsSinceEpoch;
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
       return 'download_$timestamp';
     }
   }
@@ -664,8 +692,8 @@ class _MessageBubbleState extends State<MessageBubble> {
                 bottom: 8,
                 right: 8,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 8, vertical: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: Colors.black54,
                     borderRadius: BorderRadius.circular(8),
@@ -757,25 +785,24 @@ class _MessageBubbleState extends State<MessageBubble> {
                         color: Colors.grey.shade600,
                       ),
                     )
-                  else
-                    if (isDownloaded)
-                      Text(
-                        'Ready to view',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.green.shade600,
-                        ),
-                      )
-                    else
-                      Text(
-                        isPdf ? 'PDF Document' : 'File',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: widget.isMe
-                              ? Colors.deepPurple.shade600
-                              : Colors.grey.shade600,
-                        ),
+                  else if (isDownloaded)
+                    Text(
+                      'Ready to view',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.green.shade600,
                       ),
+                    )
+                  else
+                    Text(
+                      isPdf ? 'PDF Document' : 'File',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: widget.isMe
+                            ? Colors.deepPurple.shade600
+                            : Colors.grey.shade600,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -814,7 +841,7 @@ class _MessageBubbleState extends State<MessageBubble> {
         child: CircularProgressIndicator(
           value: loadingProgress.expectedTotalBytes != null
               ? loadingProgress.cumulativeBytesLoaded /
-              loadingProgress.expectedTotalBytes!
+                  loadingProgress.expectedTotalBytes!
               : null,
           color: Colors.deepPurple,
         ),
@@ -849,46 +876,75 @@ class _MessageBubbleState extends State<MessageBubble> {
       return SizedBox.shrink();
     }
 
+    final repliedMsg = widget.repliedMessage!;
+    final hasAttachment = repliedMsg.uploadedUrls.isNotEmpty;
+    final replyContent = hasAttachment && repliedMsg.content.isEmpty
+        ? '📎 Attachment'
+        : repliedMsg.content;
+
+    log("🔍 Building reply indicator for message ${repliedMsg.messageID}: content='${repliedMsg.content}'");
+
+    // WhatsApp-style reply indicator - integrated into bubble
     return Container(
       margin: EdgeInsets.only(bottom: 8),
-      padding: EdgeInsets.all(12),
+      padding: EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: Colors.grey.shade100,
-        borderRadius: BorderRadius.circular(12),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
         border: Border(
           left: BorderSide(
-            color: Colors.deepPurple,
+            color: Colors.white.withOpacity(0.8),
             width: 3,
           ),
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
+          // Sender name
+          Text(
+            repliedMsg.senderID == widget.message.senderID 
+                ? 'You' 
+                : 'User',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: widget.isMe 
+                  ? Colors.black
+                  : Colors.deepPurple,
+            ),
+          ),
+          SizedBox(height: 3),
+          // Original message content
           Row(
             children: [
-              Icon(Icons.reply, size: 16, color: Colors.deepPurple),
-              SizedBox(width: 4),
-              Text(
-                'Replying to ${widget.repliedMessage!.senderID ==
-                    widget.message.senderID ? 'yourself' : 'User'}',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.deepPurple,
+              if (hasAttachment)
+                Padding(
+                  padding: EdgeInsets.only(right: 6),
+                  child: Icon(
+                    Icons.attach_file,
+                    size: 14,
+                    color: widget.isMe 
+                        ?  Colors.black
+                        : Colors.grey.shade600,
+                  ),
+                ),
+              Expanded(
+                child: Text(
+                  replyContent,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: widget.isMe 
+                        ?  Colors.black
+                        : Colors.grey.shade700,
+                    height: 1.3,
+                  ),
                 ),
               ),
             ],
-          ),
-          SizedBox(height: 4),
-          Text(
-            widget.repliedMessage!.content,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 14,
-              color: Colors.grey.shade700,
-            ),
           ),
         ],
       ),
@@ -907,9 +963,8 @@ class _MessageBubbleState extends State<MessageBubble> {
         padding: const EdgeInsets.symmetric(vertical: 4.0, horizontal: 8.0),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
-          mainAxisAlignment: widget.isMe
-              ? MainAxisAlignment.end
-              : MainAxisAlignment.start,
+          mainAxisAlignment:
+              widget.isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
           children: [
             Flexible(
               child: Column(
@@ -917,31 +972,27 @@ class _MessageBubbleState extends State<MessageBubble> {
                     ? CrossAxisAlignment.end
                     : CrossAxisAlignment.start,
                 children: [
-                  if (isMessageLoading)
-                    _buildMessageLoadingIndicator(),
-
-                  if (widget.showReply && widget.repliedMessage != null)
-                    _buildReplyIndicator(),
+                  if (isMessageLoading) _buildMessageLoadingIndicator(),
 
                   Container(
                     constraints: BoxConstraints(
-                      maxWidth: MediaQuery
-                          .of(context)
-                          .size
-                          .width * 0.75,
+                      maxWidth: MediaQuery.of(context).size.width * 0.75,
                     ),
                     padding: const EdgeInsets.symmetric(
                         horizontal: 16, vertical: 12),
                     decoration: BoxDecoration(
-                      color: widget.isMe ? Colors.deepPurple : Colors.grey
-                          .shade100,
+                      color: widget.isMe
+                          ? Colors.deepPurple
+                          : Colors.grey.shade100,
                       borderRadius: BorderRadius.only(
                         topLeft: Radius.circular(20),
                         topRight: Radius.circular(20),
-                        bottomLeft: widget.isMe ? Radius.circular(20) : Radius
-                            .circular(4),
-                        bottomRight: widget.isMe ? Radius.circular(4) : Radius
-                            .circular(20),
+                        bottomLeft: widget.isMe
+                            ? Radius.circular(20)
+                            : Radius.circular(4),
+                        bottomRight: widget.isMe
+                            ? Radius.circular(4)
+                            : Radius.circular(20),
                       ),
                       boxShadow: [
                         BoxShadow(
@@ -956,6 +1007,9 @@ class _MessageBubbleState extends State<MessageBubble> {
                           ? CrossAxisAlignment.end
                           : CrossAxisAlignment.start,
                       children: [
+                        // 🎯 Reply indicator INSIDE the bubble
+                        if (widget.showReply && widget.repliedMessage != null)
+                          _buildReplyIndicator(),
 
                         // Message content
                         if (widget.message.content.isNotEmpty)
@@ -971,16 +1025,16 @@ class _MessageBubbleState extends State<MessageBubble> {
                             child: Text(
                               widget.message.content,
                               style: TextStyle(
-                                color: widget.isMe ? Colors.white : Colors
-                                    .black87,
+                                color:
+                                    widget.isMe ? Colors.white : Colors.black87,
                                 fontSize: 16,
                               ),
                             ),
                           ),
 
                         if (hasAttachments) ...[
-                          if (widget.message.content.isNotEmpty) const SizedBox(
-                              height: 8),
+                          if (widget.message.content.isNotEmpty)
+                            const SizedBox(height: 8),
                           Column(
                             children: attachments!.map((url) {
                               if (isImageUrl(url)) {
@@ -1006,8 +1060,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            DateFormat('HH:mm a').format(widget.message.sentAt
-                                .toLocal()),
+                            formatTimeWithAll(widget.message.sentAt.toLocal()),
                             style: TextStyle(
                               fontSize: 10,
                               color: Colors.grey.shade500,
@@ -1015,17 +1068,8 @@ class _MessageBubbleState extends State<MessageBubble> {
                           ),
                           if (widget.isMe) ...[
                             SizedBox(width: 4),
-                            Icon(
-                              widget.message.isSeenByReceiver
-                                  ? Icons.done_all
-                                  : Icons.done,
-                              size: 12,
-                              color: widget.message.isSeenByReceiver
-                                  ? Colors.blue
-                                  : Colors.grey.shade500,
-                            ),
+                            _buildSeenStatusIcon(),
                           ],
-
                         ],
                       ),
                     ),
@@ -1035,6 +1079,36 @@ class _MessageBubbleState extends State<MessageBubble> {
           ],
         ),
       ),
+    );
+  }
+  
+  Widget _buildSeenStatusIcon() {
+    // 🎯 Use Consumer to watch the provider state for this specific message
+    return Consumer(
+      builder: (context, ref, child) {
+        // Get the current message from provider state
+        final chatState = ref.watch(chatProvider);
+        final currentMessage = chatState.messages.firstWhere(
+          (msg) => msg.messageID == widget.message.messageID,
+          orElse: () => widget.message,
+        );
+        
+        if (currentMessage.isSeenByReceiver) {
+          print('✅ Message ${currentMessage.messageID} - Showing BLUE double tick (seen)');
+          return Icon(
+            Icons.done_all,
+            size: 12,
+            color: Colors.blue,
+          );
+        } else {
+          print('⏳ Message ${currentMessage.messageID} - Showing GREY single tick (sent)');
+          return Icon(
+            Icons.done,
+            size: 12,
+            color: Colors.grey.shade500,
+          );
+        }
+      },
     );
   }
 
@@ -1067,5 +1141,3 @@ class _MessageBubbleState extends State<MessageBubble> {
     );
   }
 }
-
-

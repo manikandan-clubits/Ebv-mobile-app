@@ -21,7 +21,7 @@ class AppButton extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
 
   const AppButton({
-    Key? key,
+    super.key,
     required this.text,
     required this.onPressed,
     this.type = ButtonType.primary,
@@ -38,7 +38,7 @@ class AppButton extends StatelessWidget {
     this.borderRadius,
     this.textStyle,
     this.padding,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

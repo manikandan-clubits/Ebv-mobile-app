@@ -1,3 +1,4 @@
+import 'package:ebv/provider/myprofile_provider.dart';
 import 'package:ebv/provider/patient_provider.dart';
 import 'package:ebv/screens/network_check_service.dart';
 import 'package:ebv/screens/patient/Profile.dart';
@@ -7,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../provider/auth_provider.dart';
 import '../../provider/home_provider.dart';
+import '../../provider/socket_provider.dart';
+import '../../provider/voice_call_provider.dart';
 import '../../routes/menu_routes.dart';
 import '../../widgets/dialogs.dart';
 import '../notification/notifications.dart';
@@ -17,45 +20,39 @@ class Home extends ConsumerStatefulWidget {
   @override
   ConsumerState<Home> createState() => _HomeState();
 }
+final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
 class _HomeState extends ConsumerState<Home> {
-  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
   final icons = [
-    Icons.home,
+    Icons.dashboard_rounded,
+    Icons.supervised_user_circle_rounded,
     Icons.calendar_month,
     Icons.verified_user,
     Icons.supervised_user_circle_outlined,
-    Icons.phone_callback,
-    Icons.history_outlined,
-    Icons.sticky_note_2_sharp,
-    Icons.dashboard_rounded
+    Icons.chat,
+    Icons.call_sharp,
+    Icons.history,
   ];
 
   @override
   void initState() {
     super.initState();
-    // Initialize data
     Future.microtask(() {
       ref.read(homeProvider.notifier).readUser();
+      ref.read(myProfileProvider.notifier).getProfileData();
       ref.read(homeProvider.notifier).getFilterAppointments();
-      ref.read(patientProvider.notifier).getAppointments(context);
-      ref.read(patientProvider.notifier).getPmsPatients(context);
-      ref.read(patientProvider.notifier).getEbvPatients(context);
-      ref.read(patientProvider.notifier).getPatientsCallHistory(context);
-    });
 
-    // Schedule auth check after build
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _initializeAuth();
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          print('🏠 Home: Initializing voice call provider');
+          ref.read(voiceCallProvider.notifier).initialize();
+        }
+      });
     });
   }
 
-  void _initializeAuth() {
-    final authState = ref.read(authStateProvider); // Use read instead of watch
-    if (!authState.isTokenVerified || !authState.isLoading) {
-      ref.read(authStateProvider.notifier).initializeAuth(context);
-    }
-  }
 
   void _openDrawer() {
     _scaffoldKey.currentState?.openDrawer();
@@ -65,49 +62,23 @@ class _HomeState extends ConsumerState<Home> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(homeProvider);
+    final profileState = ref.watch(myProfileProvider);
     final screenWidth = MediaQuery.of(context).size.width;
 
-    return WillPopScope(
-      onWillPop: () async {
-        final shouldExit = await showExitConfirmationDialog(context);
-        return shouldExit ?? false;
-      },
-      child: SafeArea(
-        child: NetworkManager(
+    return SafeArea(
+        child: WillPopScope(
+          onWillPop: () async {
+            final shouldExit = await showExitConfirmationDialog(context);
+            return shouldExit ?? false;
+          },
           child: Scaffold(
-            floatingActionButton: FloatingActionButton(
-              backgroundColor: Colors.transparent,
-              onPressed: () {
-                Navigator.push(context, MaterialPageRoute(builder: (context) => CombinedChatScreen()));
-              },
-              child: Container(
-                width: 60,
-                height: 60,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    colors: [Color(0xFF29BFFF), Color(0xFF8548D0)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Color(0xFF8548D0).withOpacity(0.4),
-                      blurRadius: 10,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Icon(Icons.chat, color: Colors.white, size: 24),
-              ),
-            ),
             key: _scaffoldKey,
             drawer: _buildDrawer(state),
             backgroundColor: Colors.grey[50],
             body: SingleChildScrollView(
               child: Column(
                 children: [
-                  _buildHeader(state, context),
+                  _buildHeader(state, context,profileState),
                   state.todaysappointmentList!.isNotEmpty ?
                   _buildAppointmentsAlert(context) : Container(),
                   _buildQuickActionsHeader(),
@@ -118,7 +89,6 @@ class _HomeState extends ConsumerState<Home> {
             ),
           ),
         ),
-      ),
     );
   }
 
@@ -236,32 +206,32 @@ class _HomeState extends ConsumerState<Home> {
               ),
             ),
           ),
-
-          // Search Bar
-          Padding(
-            padding: EdgeInsets.all(16),
-            child: Container(
-              decoration: BoxDecoration(
-                color: Colors.grey[50],
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.grey,
-                    blurRadius: 5,
-                    offset: Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: TextField(
-                decoration: InputDecoration(
-                  prefixIcon: Icon(Icons.search, color: Colors.grey[600]),
-                  hintText: 'Search menu...',
-                  border: InputBorder.none,
-                  contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                ),
-              ),
-            ),
-          ),
+          SizedBox(height: 10),
+          // // Search Bar
+          // Padding(
+          //   padding: EdgeInsets.all(16),
+          //   child: Container(
+          //     decoration: BoxDecoration(
+          //       color: Colors.grey[50],
+          //       borderRadius: BorderRadius.circular(12),
+          //       boxShadow: [
+          //         BoxShadow(
+          //           color: Colors.grey,
+          //           blurRadius: 5,
+          //           offset: Offset(0, 2),
+          //         ),
+          //       ],
+          //     ),
+          //     child: TextField(
+          //       decoration: InputDecoration(
+          //         prefixIcon: Icon(Icons.search, color: Colors.grey[600]),
+          //         hintText: 'Search menu...',
+          //         border: InputBorder.none,
+          //         contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          //       ),
+          //     ),
+          //   ),
+          // ),
 
           // Menu Items
           Expanded(
@@ -342,7 +312,7 @@ class _HomeState extends ConsumerState<Home> {
     );
   }
 
-  Widget _buildHeader(dynamic state, BuildContext context) {
+  Widget _buildHeader(dynamic state, BuildContext context,profileState) {
     return Container(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -440,29 +410,13 @@ class _HomeState extends ConsumerState<Home> {
                   padding: EdgeInsets.all(16),
                   child: Row(
                     children: [
-                      Container(
-                        width: 50,
-                        height: 50,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: LinearGradient(
-                            colors: [Color(0xFF29BFFF), Color(0xFF8548D0)],
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                          ),
-                          border: Border.all(
-                            color: Colors.white,
-                            width: 2,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withOpacity(0.1),
-                              blurRadius: 5,
-                              offset: Offset(0, 2),
-                            ),
-                          ],
+                      CircleAvatar(
+                        radius: 40,
+                        backgroundColor: Colors.white,
+                        child: CircleAvatar(
+                          radius: 44,
+                          backgroundImage: getProfileImage(profileState),
                         ),
-                        child: Icon(Icons.person, color: Colors.white, size: 24),
                       ),
                       SizedBox(width: 12),
                       Expanded(
@@ -508,6 +462,21 @@ class _HomeState extends ConsumerState<Home> {
       ),
     );
   }
+
+  ImageProvider getProfileImage(MyProfileState myProfileState) {
+    // Check for profile picture in userData
+    if (myProfileState.userData['ProfilePicture'] != null &&
+        myProfileState.userData['ProfilePicture'].toString().isNotEmpty &&
+        myProfileState.userData['ProfilePicture'] != 'null' &&
+        (myProfileState.userData['ProfilePicture'].toString().startsWith('http://') ||
+            myProfileState.userData['ProfilePicture'].toString().startsWith('https://'))) {
+      return NetworkImage(myProfileState.userData['ProfilePicture']);
+    }
+
+    // Fallback to default profile image
+    return AssetImage('assets/images/profile.png') as ImageProvider;
+  }
+
 
   Widget _buildQuickActionsHeader() {
     return Padding(

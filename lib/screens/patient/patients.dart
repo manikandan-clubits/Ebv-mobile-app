@@ -5,6 +5,7 @@ import 'package:ebv/provider/patient_provider.dart';
 import 'package:ebv/screens/patient/view_patient_dtl.dart';
 import 'package:ebv/widgets/custom_table.dart';
 
+
 class PmsPatients extends ConsumerStatefulWidget {
   const PmsPatients({super.key});
 
@@ -24,9 +25,11 @@ class _PatientsEligibilityVerificationState extends ConsumerState<PmsPatients> {
   void initState() {
     super.initState();
     Future.microtask(() {
-      // ref.read(patientProvider.notifier).getPmsPatients(context);
+      ref.read(patientProvider.notifier).getPmsPatients(context);
     });
   }
+
+
 
   @override
   void dispose() {
@@ -87,7 +90,7 @@ class _PatientsEligibilityVerificationState extends ConsumerState<PmsPatients> {
           ),
         ],
       ),
-      body: state.isLoading
+      body: state.patientLoading
           ? _buildLoadingState()
           : Column(
         children: [

@@ -81,25 +81,10 @@ class NotificationNotifier extends StateNotifier<NotificationState> {
 
 
   getNotifications() async {
-    Map<String, dynamic> body = {
-      "typeofnotify": "opendental",
-      "notifyinapp": ["success"],
-      "fromDate": null,
-      "toDate": null,
-      "isinapp": true,
-      "isemail": true,
-      "issms": true,
-      "ismanual": "",
-      "isscheduled": "",
-      "isimport": "",
-      "ispatientupdate": "",
-      "ispatientdelete": ""
-    };
-
     try {
       state = state.copyWith(isLoading: true, error: null);
 
-      final response = await ApiService().get('/notification/getAll', body);
+      final response = await ApiService().get('/scheduledSettings/notifications',{});
 
       if (response.data == null) {
         throw Exception('Response data is null');

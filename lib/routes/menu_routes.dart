@@ -1,6 +1,7 @@
 import 'package:ebv/screens/appointments/appointments.dart';
 import 'package:ebv/screens/auth/authenticator.dart';
 import 'package:ebv/screens/callhistory/call_history.dart';
+import 'package:ebv/screens/chats/combined_chat.dart';
 import 'package:ebv/screens/dashboard/dashboard.dart';
 import 'package:ebv/screens/voip/dial_pad.dart';
 import 'package:ebv/screens/patient/eligibility_patients.dart';
@@ -26,6 +27,10 @@ class MenuRoutes {
 
         case 'Appointment':
         Navigator.push(context, MaterialPageRoute(builder: (context)=> Appointments()));
+        break;
+
+      case 'Chat':
+        Navigator.push(context, MaterialPageRoute(builder: (context)=> CombinedChatScreen()));
         break;
 
         case 'Patient':

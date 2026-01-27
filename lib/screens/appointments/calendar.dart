@@ -5,7 +5,7 @@ import 'package:syncfusion_flutter_calendar/calendar.dart';
 import 'package:intl/intl.dart';
 
 class CalendarScreen extends ConsumerStatefulWidget {
-  const CalendarScreen({Key? key}) : super(key: key);
+  const CalendarScreen({super.key});
 
   @override
   _CalendarScreenState createState() => _CalendarScreenState();
@@ -374,7 +374,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             _buildDetailRow(Icons.access_time,
-                '${DateFormat('MMM dd, yyyy').format(appointment.startTime)}'),
+                DateFormat('MMM dd, yyyy').format(appointment.startTime)),
             _buildDetailRow(Icons.schedule,
                 '${DateFormat('h:mm a').format(appointment.startTime)} - ${DateFormat('h:mm a').format(appointment.endTime)}'),
             if (appointment.notes != null && appointment.notes!.isNotEmpty)

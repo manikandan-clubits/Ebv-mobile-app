@@ -1,8 +1,10 @@
-import 'package:ebv/screens/patient/profile_menu_item.dart';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:iconsax/iconsax.dart';
 import 'package:fluttertoast/fluttertoast.dart';
-
 import '../../provider/language_provider.dart';
 import '../../provider/myprofile_provider.dart';
 import '../../widgets/dialogs.dart';
@@ -14,15 +16,319 @@ class ProfileScreen extends ConsumerStatefulWidget {
 }
 
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
-  late final myProfileNotifier;
+  File? _selectedImage;
 
   @override
   void initState() {
     super.initState();
+    // Load profile data when screen initializes
     Future.microtask(() {
-      myProfileNotifier = ref.read(myProfileProvider.notifier);
-      myProfileNotifier.readUser();
+      ref.read(myProfileProvider.notifier).getProfileData();
     });
+  }
+
+  Future<void> _pickImageFromGallery() async {
+    try {
+      final ImagePicker picker = ImagePicker();
+      final XFile? image = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 800,
+        maxHeight: 800,
+        imageQuality: 85,
+      );
+
+      if (image != null) {
+        await _uploadProfileImage(File(image.path));
+      }
+    } catch (e) {
+      Fluttertoast.showToast(
+        msg: "Failed to pick image",
+        backgroundColor: Colors.red,
+        textColor: Colors.white,
+      );
+    }
+  }
+
+  Future<void> _takePhotoWithCamera() async {
+    try {
+      final ImagePicker picker = ImagePicker();
+      final XFile? image = await picker.pickImage(
+        source: ImageSource.camera,
+        maxWidth: 800,
+        maxHeight: 800,
+        imageQuality: 85,
+      );
+
+      if (image != null) {
+        await _uploadProfileImage(File(image.path));
+      }
+    } catch (e) {
+      Fluttertoast.showToast(
+        msg: "Failed to take photo",
+        backgroundColor: Colors.red,
+        textColor: Colors.white,
+      );
+    }
+  }
+
+  Future<void> _uploadProfileImage(File imageFile) async {
+    try {
+      // Convert File to PlatformFile
+      final platformFile = PlatformFile(
+        name: imageFile.path.split('/').last,
+        path: imageFile.path,
+        size: await imageFile.length(),
+      );
+
+      // Upload image using the notifier
+      await ref.read(myProfileProvider.notifier).uploadImage([platformFile]);
+
+      // Show success message
+      Fluttertoast.showToast(
+        msg: "Profile picture updated successfully",
+        backgroundColor: Colors.green,
+        textColor: Colors.white,
+      );
+    } catch (e) {
+      Fluttertoast.showToast(
+        msg: "Something went wrong",
+        backgroundColor: Colors.red,
+        textColor: Colors.white,
+      );
+    }
+  }
+
+  void _showImagePickerBottomSheet() {
+    showModalBottomSheet(
+      context: context,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      backgroundColor: Colors.white,
+      builder: (context) {
+        return SafeArea(
+          child: Container(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade300,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Text(
+                  "Change Profile Picture",
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.black87,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  "Choose how you want to update your profile picture",
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: Colors.grey.shade600,
+                  ),
+                ),
+                const SizedBox(height: 24),
+
+                // Camera Option
+                ListTile(
+                  onTap: () {
+                    Navigator.pop(context);
+                    _takePhotoWithCamera();
+                  },
+                  leading: Container(
+                    width: 50,
+                    height: 50,
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Iconsax.camera,
+                      color: Colors.blue,
+                      size: 24,
+                    ),
+                  ),
+                  title: Text(
+                    "Take Photo",
+                    style: TextStyle(
+                      fontWeight: FontWeight.w500,
+                      fontSize: 16,
+                    ),
+                  ),
+                  subtitle: Text("Use your camera to take a new photo"),
+                  trailing: Icon(Icons.arrow_forward_ios_rounded, size: 16),
+                ),
+
+                const SizedBox(height: 12),
+
+                // Gallery Option
+                ListTile(
+                  onTap: () {
+                    Navigator.pop(context);
+                    _pickImageFromGallery();
+                  },
+                  leading: Container(
+                    width: 50,
+                    height: 50,
+                    decoration: BoxDecoration(
+                      color: Colors.purple.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Iconsax.gallery,
+                      color: Colors.purple,
+                      size: 24,
+                    ),
+                  ),
+                  title: Text(
+                    "Choose from Gallery",
+                    style: TextStyle(
+                      fontWeight: FontWeight.w500,
+                      fontSize: 16,
+                    ),
+                  ),
+                  subtitle: Text("Select an existing photo from your gallery"),
+                  trailing: Icon(Icons.arrow_forward_ios_rounded, size: 16),
+                ),
+
+                const SizedBox(height: 24),
+
+                // Cancel Button
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: OutlinedButton.styleFrom(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      side: BorderSide(color: Colors.grey.shade300),
+                    ),
+                    child: Text(
+                      "Cancel",
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.grey.shade700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildProfileImage() {
+    final myProfileState = ref.watch(myProfileProvider);
+    final isUploading = myProfileState.isUploading;
+
+    return Stack(
+      alignment: Alignment.bottomRight,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(
+              colors: [
+                Color(0xFF29BFFF),
+                Color(0xFF8548D0),
+              ],
+            ),
+          ),
+          child: CircleAvatar(
+            radius: 40,
+            backgroundColor: Colors.white,
+            child: CircleAvatar(
+              radius: 44,
+              backgroundImage: getProfileImage(myProfileState),
+            ),
+          ),
+        ),
+
+        // Camera Icon (only show when not uploading)
+        if (!isUploading)
+          GestureDetector(
+            onTap: _showImagePickerBottomSheet,
+            child: Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.1),
+                    blurRadius: 8,
+                    offset: Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: CircleAvatar(
+                radius: 10,
+                backgroundColor: Colors.blue.shade50,
+                child: Icon(
+                  Icons.camera_alt_rounded,
+                  size: 16,
+                  color: Colors.blue.shade700,
+                ),
+              ),
+            ),
+          ),
+
+        // Upload Progress Overlay
+        if (isUploading)
+          Positioned.fill(
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.black.withOpacity(0.5),
+                borderRadius: BorderRadius.circular(100),
+              ),
+              child: Center(
+                child: CircularProgressIndicator(
+                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                  strokeWidth: 3,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  ImageProvider getProfileImage(MyProfileState myProfileState) {
+    // Check for profile picture in userData
+    if (myProfileState.userData['ProfilePicture'] != null &&
+        myProfileState.userData['ProfilePicture'].toString().isNotEmpty &&
+        myProfileState.userData['ProfilePicture'] != 'null' &&
+        (myProfileState.userData['ProfilePicture']
+                .toString()
+                .startsWith('http://') ||
+            myProfileState.userData['ProfilePicture']
+                .toString()
+                .startsWith('https://'))) {
+      return NetworkImage(myProfileState.userData['ProfilePicture']);
+    }
+
+    // Fallback to default profile image
+    return AssetImage('assets/images/profile.png') as ImageProvider;
   }
 
   @override
@@ -72,62 +378,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     ),
                     child: Column(
                       children: [
-                        Stack(
-                          alignment: Alignment.bottomRight,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(4),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                gradient: LinearGradient(
-                                  colors: [
-                                    Color(0xFF29BFFF),
-                                    Color(0xFF8548D0),
-                                  ],
-                                ),
-                              ),
-                              child: CircleAvatar(
-                                radius: 40,
-                                backgroundColor: Colors.white,
-                                child: CircleAvatar(
-                                  radius: 44,
-                                  backgroundImage: myProfileState.userInfo['profile'] != null
-                                      ? NetworkImage(myProfileState.userInfo['profile'])
-                                      : AssetImage('assets/images/profile.png') as ImageProvider,
-                                ),
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.all(2),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withOpacity(0.1),
-                                    blurRadius: 8,
-                                    offset: Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                              child: CircleAvatar(
-                                radius: 10,
-                                backgroundColor: Colors.blue.shade50,
-                                child: Icon(
-                                  Icons.camera_alt_rounded,
-                                  size: 16,
-                                  color: Colors.blue.shade700,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+
+                        myProfileState.isUploading? CircularProgressIndicator():
+                        _buildProfileImage(),
 
                         const SizedBox(height: 16),
 
                         // User Name
                         Text(
-                          myProfileState.userInfo['RoleName'] ?? 'User',
+                          myProfileState.userData['RoleName'] ?? 'User',
                           style: TextStyle(
                             fontSize: 22,
                             fontWeight: FontWeight.w700,
@@ -140,7 +399,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
                         // Email
                         Text(
-                          myProfileState.userInfo['Email'] ?? 'Email not available',
+                          myProfileState.userData['Email'] ??
+                              'Email not available',
                           style: TextStyle(
                             fontSize: 15,
                             color: Colors.blueGrey.shade600,
@@ -154,7 +414,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
                         // Active Status
                         Container(
-                          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                          padding:
+                              EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                           decoration: BoxDecoration(
                             color: Colors.green.shade50,
                             borderRadius: BorderRadius.circular(12),
@@ -211,46 +472,30 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                           icon: Icons.language_rounded,
                           title: 'Language Settings',
                           subtitle: 'Tamil / English',
-                          onTap: () => showLanguageSelectionBottomSheet(context),
+                          onTap: () =>
+                              showLanguageSelectionBottomSheet(context),
                           showArrow: true,
-                          // iconColor: Colors.blue.shade600,
-                          // iconBackground: Colors.blue.shade50,
                         ),
-
                         Divider(height: 1, color: Colors.grey.shade100),
-
-                        // ProfileMenuItem(
-                        //   icon: themeProvider.isDarkMode
-                        //       ? Icons.light_mode_rounded
-                        //       : Icons.dark_mode_rounded,
-                        //   title: 'Theme',
-                        //   subtitle: themeProvider.isDarkMode ? 'Dark Mode' : 'Light Mode',
-                        //   onTap: () => themeProvider.toggleTheme(),
-                        //   showArrow: false,
-                        // ),
-
                         ProfileMenuItem(
                           icon: Icons.notifications_active_rounded,
                           title: 'ChangePassword',
                           subtitle: 'Manage your password',
                           onTap: () {
-                            Navigator.push(context, MaterialPageRoute(builder: (context)=>ChangePassword()));
+                            Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                    builder: (context) => ChangePassword()));
                           },
                           showArrow: true,
-                          // iconColor: Colors.orange.shade600,
-                          // iconBackground: Colors.orange.shade50,
                         ),
-
                         Divider(height: 1, color: Colors.grey.shade100),
-
                         ProfileMenuItem(
                           icon: Icons.info_outline_rounded,
                           title: 'About',
                           subtitle: 'Version 1.0.0',
                           onTap: () {},
                           showArrow: true,
-                          // iconColor: Colors.green.shade600,
-                          // iconBackground: Colors.green.shade50,
                         ),
                       ],
                     ),
@@ -287,7 +532,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.red,
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 16, horizontal: 24),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(16),
                         ),
@@ -355,10 +601,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   child: ListView(
                     controller: controller,
                     children: [
-                      _buildLanguageTile("English", 'en', Icons.language, Colors.blue),
-                      _buildLanguageTile("தமிழ் (Tamil)", 'ta', Icons.translate, Colors.green),
-                      _buildLanguageTile("తెలుగు (Telugu)", 'te', Icons.translate, Colors.orange),
-                      _buildLanguageTile("ಕನ್ನಡ (Kannada)", 'kn', Icons.translate, Colors.purple),
+                      _buildLanguageTile(
+                          "English", 'en', Icons.language, Colors.blue),
+                      _buildLanguageTile(
+                          "தமிழ் (Tamil)", 'ta', Icons.translate, Colors.green),
+                      _buildLanguageTile("తెలుగు (Telugu)", 'te',
+                          Icons.translate, Colors.orange),
+                      _buildLanguageTile("ಕನ್ನಡ (Kannada)", 'kn',
+                          Icons.translate, Colors.purple),
                     ],
                   ),
                 ),
@@ -370,8 +620,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
   }
 
-  Widget _buildLanguageTile(String language, String value, IconData icon, Color color) {
-    final languageNotifier = ref.watch(languageProvider.notifier);
+  Widget _buildLanguageTile(
+      String language, String value, IconData icon, Color color) {
+    final languageNotifier = ref.read(languageProvider.notifier);
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
@@ -432,6 +683,81 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           );
           Navigator.pop(context);
         },
+      ),
+    );
+  }
+}
+
+class ProfileMenuItem extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final bool showArrow;
+
+  const ProfileMenuItem({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.showArrow = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.05),
+            blurRadius: 8,
+            spreadRadius: 1,
+          ),
+        ],
+      ),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+        leading: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Colors.blue.withOpacity(0.1),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(
+            icon,
+            color: Colors.blue,
+            size: 24,
+          ),
+        ),
+        title: Text(
+          title,
+          style: const TextStyle(
+            fontWeight: FontWeight.w600,
+            fontSize: 16,
+          ),
+        ),
+        subtitle: Text(
+          subtitle,
+          style: TextStyle(
+            color: Colors.grey[600],
+            fontSize: 14,
+          ),
+        ),
+        trailing: showArrow
+            ? Icon(
+                Icons.arrow_forward_ios_rounded,
+                color: Colors.grey[400],
+                size: 18,
+              )
+            : null,
+        onTap: onTap,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
       ),
     );
   }

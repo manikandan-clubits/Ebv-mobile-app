@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:fluttertoast/fluttertoast.dart';
+import 'package:iconsax/iconsax.dart';
 import '../../models/chat_model.dart';
 import '../../models/group_model.dart';
 
@@ -9,6 +10,7 @@ class AddMembersBottomSheet extends StatefulWidget {
   final Function(List<String> selectedMembers, int groupId) onAddMembers;
 
   const AddMembersBottomSheet({
+    super.key,
     required this.group,
     required this.availableMembers,
     required this.onAddMembers,
@@ -20,15 +22,14 @@ class AddMembersBottomSheet extends StatefulWidget {
 
 class _AddMembersBottomSheetState extends State<AddMembersBottomSheet> {
   final TextEditingController _searchController = TextEditingController();
-  List<ChatUser> filteredMembers = [];
-  List<String> selectedMembers = [];
+  List<ChatUser> _filteredMembers = [];
+  final List<String> _selectedMemberUsernames = [];
   bool _isAdding = false;
 
   @override
   void initState() {
     super.initState();
-
-    filteredMembers = widget.availableMembers;
+    _filteredMembers = widget.availableMembers;
     _searchController.addListener(_filterMembers);
   }
 
@@ -42,10 +43,15 @@ class _AddMembersBottomSheetState extends State<AddMembersBottomSheet> {
     final query = _searchController.text.toLowerCase();
     setState(() {
       if (query.isEmpty) {
-        filteredMembers = widget.availableMembers;
+        _filteredMembers = widget.availableMembers;
       } else {
-        filteredMembers = widget.availableMembers.where((member) {
+        _filteredMembers = widget.availableMembers.where((member) {
+          final fullName =
+              '${member.firstName} ${member.lastName}'.toLowerCase();
           return member.firstName.toLowerCase().contains(query) ||
+              member.lastName.toLowerCase().contains(query) ||
+              fullName.contains(query) ||
+              member.username.toLowerCase().contains(query) ||
               member.email.toLowerCase().contains(query);
         }).toList();
       }
@@ -54,29 +60,30 @@ class _AddMembersBottomSheetState extends State<AddMembersBottomSheet> {
 
   void _toggleMemberSelection(ChatUser member) {
     setState(() {
-      if (selectedMembers.contains(member.firstName)) {
-        selectedMembers.remove(member.firstName);
+      if (_selectedMemberUsernames.contains(member.username)) {
+        _selectedMemberUsernames.remove(member.username);
       } else {
-        selectedMembers.add(member.firstName);
+        _selectedMemberUsernames.add(member.username);
       }
     });
   }
 
   Future<void> _addMembers() async {
-    if (selectedMembers.isEmpty) {
+    if (_selectedMemberUsernames.isEmpty) {
       _showSnackBar('Please select at least one member', Colors.orange);
       return;
     }
+
     setState(() {
       _isAdding = true;
     });
+
     try {
-      await widget.onAddMembers(selectedMembers, widget.group.groupID);
+      await widget.onAddMembers(_selectedMemberUsernames, widget.group.groupID);
       _showSuccessToast();
-      await Future.delayed(const Duration(milliseconds: 1500));
 
       if (mounted) {
-        Navigator.pop(context, true); // Return success result
+        Navigator.pop(context, true);
       }
     } catch (e) {
       if (mounted) {
@@ -94,164 +101,69 @@ class _AddMembersBottomSheetState extends State<AddMembersBottomSheet> {
         content: Text(message),
         backgroundColor: backgroundColor,
         behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        margin: const EdgeInsets.all(20),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     );
   }
 
   void _showSuccessToast() {
     Fluttertoast.showToast(
-      msg: '${selectedMembers.length} members added successfully!',
+      msg: 'Added ${_selectedMemberUsernames.length} members!',
       toastLength: Toast.LENGTH_SHORT,
       gravity: ToastGravity.BOTTOM,
-      backgroundColor: const Color(0xFF075E54),
+      backgroundColor: const Color(0xFF6a11cb),
       textColor: Colors.white,
-      fontSize: 14.0,
-    );
-  }
-
-  Widget _buildSelectedMembersChips() {
-    if (selectedMembers.isEmpty) {
-      return Container(
-        margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.grey.shade50,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.grey.shade200),
-        ),
-        child: Row(
-          children: [
-            Icon(Icons.info_outline, color: Colors.grey.shade500, size: 20),
-            const SizedBox(width: 8),
-            Text(
-              'No members selected',
-              style: TextStyle(
-                color: Colors.grey.shade600,
-                fontSize: 14,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final selectedMemberNames = selectedMembers.map((name) {
-
-      final member = widget.availableMembers.firstWhere(
-            (m) => m.firstName == name
-      );
-      return member.firstName;
-    }).toList();
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF075E54).withOpacity(0.05),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF075E54).withOpacity(0.2)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.group_add, color: const Color(0xFF075E54), size: 16),
-              const SizedBox(width: 6),
-              Text(
-                '${selectedMembers.length} members selected',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFF075E54),
-                  fontSize: 14,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: selectedMemberNames.map((name) {
-              return Chip(
-                backgroundColor: const Color(0xFF075E54).withOpacity(0.1),
-                deleteIconColor: const Color(0xFF075E54),
-                onDeleted: () {
-                  final memberId = selectedMembers[selectedMemberNames.indexOf(name)];
-                  setState(() {
-                    selectedMembers.remove(memberId);
-                  });
-                },
-                label: Text(
-                  name,
-                  style: const TextStyle(
-                    color: Color(0xFF075E54),
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                avatar: CircleAvatar(
-                  radius: 12,
-                  backgroundColor: const Color(0xFF075E54).withOpacity(0.2),
-                  child: Text(
-                    name.isNotEmpty ? name[0].toUpperCase() : '?',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF075E54),
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-        ],
-      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
     return Container(
       height: MediaQuery.of(context).size.height * 0.85,
+      padding:
+          EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
       decoration: const BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
       ),
       child: Column(
         children: [
-          // Handle bar
+          // Drag Handle
+          const SizedBox(height: 12),
           Container(
-            margin: const EdgeInsets.only(top: 12, bottom: 8),
             width: 40,
             height: 4,
             decoration: BoxDecoration(
-              color: Colors.grey.shade400,
+              color: Colors.grey.shade300,
               borderRadius: BorderRadius.circular(2),
             ),
           ),
 
-          // Header
+          // Header section
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            padding: const EdgeInsets.fromLTRB(24, 20, 16, 16),
             child: Row(
               children: [
                 Container(
-                  width: 48,
-                  height: 48,
+                  padding: const EdgeInsets.all(2),
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF075E54), Color(0xFF128C7E)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
                     shape: BoxShape.circle,
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF6a11cb), Color(0xFF2575fc)],
+                    ),
                   ),
-                  child: Center(
+                  child: CircleAvatar(
+                    radius: 22,
+                    backgroundColor: Colors.white,
                     child: Text(
-                      widget.group.groupName.substring(0, 1).toUpperCase(),
+                      widget.group.groupName.isNotEmpty
+                          ? widget.group.groupName[0].toUpperCase()
+                          : 'G',
                       style: const TextStyle(
-                        color: Colors.white,
+                        color: Color(0xFF6a11cb),
                         fontWeight: FontWeight.bold,
                         fontSize: 18,
                       ),
@@ -264,35 +176,48 @@ class _AddMembersBottomSheetState extends State<AddMembersBottomSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Add Members',
+                        'Add New Members',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.bold,
-                          color: Colors.black87,
+                          color: Color(0xFF1a1a1a),
+                          letterSpacing: -0.5,
                         ),
                       ),
                       Text(
                         'to ${widget.group.groupName}',
                         style: TextStyle(
-                          color: Colors.grey.shade600,
+                          color: Colors.grey.shade500,
                           fontSize: 14,
+                          fontWeight: FontWeight.w500,
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.close, color: Colors.grey),
                   onPressed: () => Navigator.pop(context),
+                  icon: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade100,
+                      shape: BoxShape.circle,
+                    ),
+                    child:
+                        const Icon(Icons.close, size: 20, color: Colors.grey),
+                  ),
                 ),
               ],
             ),
           ),
 
-          // Search bar
+          // Search Section
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             child: Container(
+              height: 52,
               decoration: BoxDecoration(
                 color: Colors.grey.shade50,
                 borderRadius: BorderRadius.circular(16),
@@ -300,260 +225,373 @@ class _AddMembersBottomSheetState extends State<AddMembersBottomSheet> {
               ),
               child: TextField(
                 controller: _searchController,
+                style: const TextStyle(fontSize: 15),
                 decoration: InputDecoration(
-                  hintText: 'Search members...',
-                  border: InputBorder.none,
-                  prefixIcon: Icon(Icons.search, color: Colors.grey.shade500),
+                  hintText: 'Search friends by name or email...',
+                  hintStyle:
+                      TextStyle(color: Colors.grey.shade400, fontSize: 14),
+                  prefixIcon: Icon(Iconsax.search_normal,
+                      size: 20, color: Colors.grey.shade400),
                   suffixIcon: _searchController.text.isNotEmpty
                       ? IconButton(
-                    icon: Icon(Icons.clear, color: Colors.grey.shade500, size: 20),
-                    onPressed: () {
-                      _searchController.clear();
-                      _filterMembers();
-                    },
-                  )
+                          icon: const Icon(Iconsax.close_circle, size: 20),
+                          onPressed: () {
+                            _searchController.clear();
+                            _filterMembers();
+                          },
+                        )
                       : null,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 15),
                 ),
               ),
             ),
           ),
 
-          // Selected members
-          _buildSelectedMembersChips(),
+          // Selected Members Display
+          if (_selectedMemberUsernames.isNotEmpty)
+            _buildSelectedMembersHorizontal(),
 
-          // Available members header
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-            child: Row(
-              children: [
-                Text(
-                  'Available Members',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    color: Colors.grey.shade700,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade200,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    filteredMembers.length.toString(),
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.grey.shade700,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Available members list
+          // Members List
           Expanded(
-            child: filteredMembers.isEmpty
-                ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    _searchController.text.isEmpty
-                        ? Icons.group_off_rounded
-                        : Icons.search_off_rounded,
-                    size: 64,
-                    color: Colors.grey.shade400,
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    _searchController.text.isEmpty
-                        ? 'No members available'
-                        : 'No members found',
-                    style: TextStyle(
-                      fontSize: 16,
-                      color: Colors.grey.shade600,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _searchController.text.isEmpty
-                        ? 'All available members are already in the group'
-                        : 'Try a different search term',
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: Colors.grey.shade500,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            )
-                : ListView.builder(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-              itemCount: filteredMembers.length,
-              itemBuilder: (context, index) {
-                final member = filteredMembers[index];
-                final isSelected = selectedMembers.contains(member.userID);
-
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  decoration: BoxDecoration(
-                    color: isSelected
-                        ? const Color(0xFF6a11cb).withOpacity(0.05)
-                        : Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: isSelected
-                          ? const Color(0xFF6a11cb)
-                          : Colors.grey.shade200,
-                      width: isSelected ? 1.5 : 1,
-                    ),
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => _toggleMemberSelection(member),
-                      child: Padding(
+            child: widget.availableMembers.isEmpty
+                ? _buildEmptyState(
+                    'No members available to add',
+                    Iconsax.user_minus,
+                    'All contacts from your list are already in this group.')
+                : _filteredMembers.isEmpty
+                    ? _buildEmptyState(
+                        'No contacts found',
+                        Iconsax.search_status,
+                        'We couldn\'t find anyone matching your search.')
+                    : ListView.builder(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        child: Row(
-                          children: [
-                            CircleAvatar(
-                              radius: 20,
-                              backgroundColor:
-                              const Color(0xFF6a11cb).withOpacity(0.1),
-                              child: Text(
-                                member.firstName.substring(0, 1).toUpperCase(),
-                                style: const TextStyle(
-                                  color: Color(0xFF6a11cb),
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    member.firstName,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 15,
-                                    ),
-                                  ),
-                                  Text(
-                                    member.email,
-                                    style: TextStyle(
-                                      color: Colors.grey.shade600,
-                                      fontSize: 13,
-                                    ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            AnimatedContainer(
-                              duration: const Duration(milliseconds: 200),
-                              width: 24,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                color: isSelected
-                                    ? const Color(0xFF6a11cb)
-                                    : Colors.transparent,
-                                border: Border.all(
-                                  color: isSelected
-                                      ? const Color(0xFF6a11cb)
-                                      : Colors.grey.shade400,
-                                  width: 2,
-                                ),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: isSelected
-                                  ? const Icon(
-                                Icons.check,
-                                size: 16,
-                                color: Colors.white,
-                              )
-                                  : null,
-                            ),
-                          ],
-                        ),
+                            horizontal: 16, vertical: 8),
+                        itemCount: _filteredMembers.length,
+                        itemBuilder: (context, index) {
+                          final member = _filteredMembers[index];
+                          final isSelected = _selectedMemberUsernames
+                              .contains(member.username);
+
+                          return _buildMemberTile(member, isSelected);
+                        },
                       ),
-                    ),
-                  ),
-                );
-              },
-            ),
           ),
 
-          // Add members button
+          // Action Button
           Container(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
             decoration: BoxDecoration(
               color: Colors.white,
-              border: Border(top: BorderSide(color: Colors.grey.shade200)),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
-                  blurRadius: 8,
-                  offset: const Offset(0, -2),
+                  color: Colors.black.withOpacity(0.04),
+                  blurRadius: 10,
+                  offset: const Offset(0, -5),
                 ),
               ],
             ),
             child: SizedBox(
               width: double.infinity,
+              height: 56,
               child: ElevatedButton(
-                onPressed: _isAdding ? null : _addMembers,
+                onPressed: _isAdding || _selectedMemberUsernames.isEmpty
+                    ? null
+                    : _addMembers,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF6a11cb),
                   foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  disabledBackgroundColor: Colors.grey.shade300,
+                  elevation: 0,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(16),
                   ),
-                  elevation: 2,
-                  shadowColor: const Color(0xFF6a11cb).withOpacity(0.3),
                 ),
                 child: _isAdding
                     ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor:
+                              AlwaysStoppedAnimation<Color>(Colors.white),
+                        ),
+                      )
                     : Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.group_add, size: 20),
-                    const SizedBox(width: 8),
-                    Text(
-                      selectedMembers.isEmpty
-                          ? 'Add Members'
-                          : 'Add ${selectedMembers.length} Members',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            _selectedMemberUsernames.isEmpty
+                                ? Iconsax.user_add
+                                : Iconsax.user_tick,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            _selectedMemberUsernames.isEmpty
+                                ? 'Select Members'
+                                : 'Add ${_selectedMemberUsernames.length} Member'
+                                    '${_selectedMemberUsernames.length > 1 ? 's' : ''}',
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
-                ),
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildSelectedMembersHorizontal() {
+    return Container(
+      height: 90,
+      margin: const EdgeInsets.only(top: 8),
+      child: ListView.builder(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        scrollDirection: Axis.horizontal,
+        itemCount: _selectedMemberUsernames.length,
+        itemBuilder: (context, index) {
+          final username = _selectedMemberUsernames[index];
+          final member = widget.availableMembers.firstWhere(
+            (m) => m.username == username,
+            orElse: () => widget.availableMembers.first,
+          );
+
+          return Container(
+            width: 70,
+            margin: const EdgeInsets.only(right: 12),
+            child: Column(
+              children: [
+                Stack(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(2),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                            color: const Color(0xFF6a11cb), width: 1.5),
+                      ),
+                      child: CircleAvatar(
+                        radius: 24,
+                        backgroundColor:
+                            const Color(0xFF6a11cb).withOpacity(0.1),
+                        child: Text(
+                          member.firstName.isNotEmpty
+                              ? member.firstName[0].toUpperCase()
+                              : '?',
+                          style: const TextStyle(
+                            color: Color(0xFF6a11cb),
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      right: 0,
+                      top: 0,
+                      child: GestureDetector(
+                        onTap: () => _toggleMemberSelection(member),
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: const BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(color: Colors.black12, blurRadius: 4)
+                            ],
+                          ),
+                          child: const Icon(Icons.close,
+                              size: 14, color: Colors.red),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  member.firstName,
+                  style: const TextStyle(
+                      fontSize: 11, fontWeight: FontWeight.w500),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildMemberTile(ChatUser member, bool isSelected) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: isSelected
+            ? const Color(0xFF6a11cb).withOpacity(0.04)
+            : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isSelected
+              ? const Color(0xFF6a11cb).withOpacity(0.3)
+              : Colors.grey.shade100,
+          width: 1,
+        ),
+        boxShadow: isSelected
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.02),
+                  blurRadius: 5,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () => _toggleMemberSelection(member),
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              children: [
+                // Avatar with selection state
+                Stack(
+                  children: [
+                    CircleAvatar(
+                      radius: 24,
+                      backgroundColor: const Color(0xFF2575fc).withOpacity(0.1),
+                      child: Text(
+                        member.firstName.isNotEmpty
+                            ? member.firstName[0].toUpperCase()
+                            : '?',
+                        style: const TextStyle(
+                          color: Color(0xFF2575fc),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18,
+                        ),
+                      ),
+                    ),
+                    if (isSelected)
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF6a11cb),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.check,
+                              size: 12, color: Colors.white),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(width: 16),
+
+                // Member Info
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        member.firstName,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight:
+                              isSelected ? FontWeight.bold : FontWeight.w600,
+                          color: isSelected
+                              ? const Color(0xFF6a11cb)
+                              : Colors.black87,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        member.email,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Colors.grey.shade500,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Checkmark button (consistent with CreateGroup)
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: isSelected
+                        ? const Color(0xFF6a11cb)
+                        : Colors.transparent,
+                    border: Border.all(
+                      color: isSelected
+                          ? const Color(0xFF6a11cb)
+                          : Colors.grey.shade300,
+                      width: 2,
+                    ),
+                  ),
+                  child: isSelected
+                      ? const Icon(Icons.check, size: 14, color: Colors.white)
+                      : null,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(String title, IconData icon, String subtitle) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: Colors.grey.shade50,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 48, color: Colors.grey.shade300),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: Colors.black87,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 14,
+                color: Colors.grey.shade500,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
       ),
     );
   }

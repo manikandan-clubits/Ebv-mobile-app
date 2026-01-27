@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
 import '../../provider/home_provider.dart';
-import '../../provider/patient_provider.dart';
 
 class ViewAppointments extends ConsumerStatefulWidget {
   const ViewAppointments({super.key});

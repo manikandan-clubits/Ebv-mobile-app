@@ -1,12 +1,7 @@
-import 'dart:io';
 import 'package:ebv/screens/voip/voip_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
-import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 import '../../provider/patient_provider.dart';
-import 'package:http/http.dart' as http;
 
 class ViewPatient extends ConsumerStatefulWidget {
   final data;
@@ -29,19 +24,22 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
   }
 
   Widget _buildReportOption({
+    required WidgetRef ref, // Add this parameter
     required IconData icon,
     required String title,
+    required int index,
     required String subtitle,
     required VoidCallback onTap,
     Color? iconColor,
     Color? backgroundColor,
   }) {
     final state = ref.watch(patientProvider);
+    final isLoading = state.isLoadingIndex(index);
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: onTap,
+        onTap: isLoading ? null : onTap,
         borderRadius: BorderRadius.circular(16),
         child: Container(
           padding: EdgeInsets.all(20),
@@ -56,7 +54,7 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
             ),
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: backgroundColor?.withOpacity(0.3) ?? Colors.blue.shade100!,
+              color: backgroundColor?.withOpacity(0.3) ?? Colors.blue.shade100,
               width: 1.5,
             ),
             boxShadow: [
@@ -73,7 +71,8 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
                 width: 50,
                 height: 50,
                 decoration: BoxDecoration(
-                  gradient: LinearGradient(
+                  gradient:
+                  LinearGradient(
                     colors: [
                       iconColor ?? Color(0xFF29BFFF),
                       iconColor ?? Color(0xFF8548D0),
@@ -82,15 +81,19 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
                     end: Alignment.bottomRight,
                   ),
                   shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: (iconColor ?? Colors.blue).withOpacity(0.3),
-                      blurRadius: 8,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
                 ),
-                child: Icon(icon, color: Colors.white, size: 24),
+                child: Center(
+                  child: isLoading
+                      ? SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation(Colors.white),
+                    ),
+                  )
+                      : Icon(icon, color: Colors.white, size: 24),
+                ),
               ),
               SizedBox(width: 16),
               Expanded(
@@ -102,7 +105,7 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
-                        color: Colors.black87,
+                        color: isLoading ? Colors.grey.shade600 : Colors.black87,
                       ),
                     ),
                     SizedBox(height: 6),
@@ -110,24 +113,38 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
                       subtitle,
                       style: TextStyle(
                         fontSize: 13,
-                        color: Colors.grey.shade600,
+                        color: isLoading ? Colors.grey.shade500 : Colors.grey.shade600,
                         height: 1.4,
                       ),
                     ),
                   ],
                 ),
               ),
-              Icon(
-                Icons.arrow_forward_ios_rounded,
-                color: Colors.grey.shade400,
-                size: 16,
-              ),
+              if (isLoading)
+                SizedBox(
+                  height: 20,
+                  width: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation(
+                        iconColor ?? Colors.blue
+                    ),
+                  ),
+                )
+              else
+                Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  color: Colors.grey.shade400,
+                  size: 16,
+                ),
             ],
           ),
         ),
       ),
     );
   }
+
+
 
   Widget _buildInfoSection({
     required String title,
@@ -267,7 +284,7 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
             ),
             child: !state.isDownloadLoading
                 ? IconButton(
-              icon: Icon(Icons.download_rounded, color: Colors.blue.shade700),
+              icon: Icon(Icons.picture_as_pdf, color: Colors.redAccent.shade700),
               onPressed: _showReportOptions,
               tooltip: 'Download Reports',
             )
@@ -368,6 +385,7 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // Text("${widget.data['patientId']}"),
                   Text(
                     'VOIP Communication',
                     style: TextStyle(
@@ -378,7 +396,7 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
                   ),
                   SizedBox(height: 12),
                   DropdownButtonFormField<String>(
-                    value: selectedCountry,
+                    initialValue: selectedCountry,
                     decoration: InputDecoration(
                       contentPadding: EdgeInsets.symmetric(vertical: 16, horizontal: 16),
                       filled: true,
@@ -554,96 +572,107 @@ class _ViewPatientState extends ConsumerState<ViewPatient> {
             ),
           ],
         ),
-        child: Column(
-          children: [
-            // Header
-            Padding(
-              padding: EdgeInsets.all(24),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Report Options',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.black87,
-                    ),
+        child: Consumer(
+          builder: (context, ref, child) {
+            return Column(
+              children: [
+                // Header
+                Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Report Options',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.black87,
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.close_rounded, color: Colors.grey.shade600),
+                        onPressed: (){
+                          Navigator.pop(context);
+                        },
+                        splashRadius: 20,
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    icon: Icon(Icons.close_rounded, color: Colors.grey.shade600),
-                    onPressed: () => Navigator.pop(context),
-                    splashRadius: 20,
+                ),
+
+                Divider(height: 1, color: Colors.grey.shade200),
+
+                Expanded(
+                  child: ListView(
+                    padding: EdgeInsets.all(24),
+                    children: [
+                      _buildReportOption(
+                        ref: ref,
+                        index: 1,
+                        icon: Icons.description_outlined,
+                        title: 'Basic Report',
+                        subtitle: 'Quick overview of essential patient information',
+                        onTap: () {
+                          ref.read(patientProvider.notifier).generateReport(
+                            context: context,
+                            data: widget.data,
+                            reportType: 'Basic Report',
+                            index: 1,
+                            isPracticeReport: false,
+                          );
+                        },
+                        iconColor: Colors.blue,
+                        backgroundColor: Colors.blue,
+                      ),
+
+                      SizedBox(height: 16),
+
+                      _buildReportOption(
+                        ref: ref,
+                        index: 2,
+                        icon: Icons.assignment_outlined,
+                        title: 'Practice Reference Report',
+                        subtitle: 'Detailed reference materials and practice guidelines',
+                        onTap: () {
+                          ref.read(patientProvider.notifier).generateReport(
+                            context: context,
+                            data: widget.data,
+                            reportType: 'Practice Reference Report',
+                            index: 2,
+                            isPracticeReport: true,
+                          );
+                        },
+                        iconColor: Colors.green,
+                        backgroundColor: Colors.green,
+                      ),
+
+                      SizedBox(height: 16),
+
+                      _buildReportOption(
+                        ref: ref,
+                        index: 3,
+                        icon: Icons.analytics_outlined,
+                        title: 'Detailed Report',
+                        subtitle: 'Comprehensive analysis with detailed insights',
+                        onTap: () {
+                          ref.read(patientProvider.notifier).generateReport(
+                            context: context,
+                            data: widget.data,
+                            reportType: 'Detailed Report',
+                            index: 3,
+                            isPracticeReport: false,
+                          );
+                        },
+                        iconColor: Colors.purple,
+                        backgroundColor: Colors.purple,
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
-
-            Divider(height: 1, color: Colors.grey.shade200),
-
-            Expanded(
-              child: ListView(
-                padding: EdgeInsets.all(24),
-                children: [
-                  _buildReportOption(
-                    icon: Icons.description_outlined,
-                    title: 'Basic Report',
-                    subtitle: 'Quick overview of essential patient information',
-                    onTap: () {
-                      Navigator.pop(context);
-                      ref.read(patientProvider.notifier).getBasicPdf(context,'M4102','Basic Report');
-                    },
-                    iconColor: Colors.blue,
-                    backgroundColor: Colors.blue,
-                  ),
-
-                  SizedBox(height: 16),
-
-                  _buildReportOption(
-                    icon: Icons.assignment_outlined,
-                    title: 'Practice Reference Report',
-                    subtitle: 'Detailed reference materials and practice guidelines',
-                    onTap: () {
-                      ref.read(patientProvider.notifier).getBasicPdf(context,'M4102','Basic Report');
-
-                      // Handle Practice Reference Report
-                    },
-                    iconColor: Colors.green,
-                    backgroundColor: Colors.green,
-                  ),
-
-                  SizedBox(height: 16),
-
-                  _buildReportOption(
-                    icon: Icons.analytics_outlined,
-                    title: 'Detailed Report',
-                    subtitle: 'Comprehensive analysis with detailed insights',
-                    onTap: () {
-                      ref.read(patientProvider.notifier).getBasicPdf(context,'M4102','Basic Report');
-                      Navigator.pop(context);
-                      // Handle Detailed Report
-                    },
-                    iconColor: Colors.purple,
-                    backgroundColor: Colors.purple,
-                  ),
-
-                  SizedBox(height: 16),
-
-                  _buildReportOption(
-                    icon: Icons.medical_services_outlined,
-                    title: 'Medical History Report',
-                    subtitle: 'Complete medical history and treatment records',
-                    onTap: () {
-                      Navigator.pop(context);
-                      // Handle Medical History Report
-                    },
-                    iconColor: Colors.orange,
-                    backgroundColor: Colors.orange,
-                  ),
-                ],
-              ),
-            ),
-          ],
+                ),
+              ],
+            );
+          },
         ),
       ),
     );

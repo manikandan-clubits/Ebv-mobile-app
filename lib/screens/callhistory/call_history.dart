@@ -22,7 +22,7 @@ class _CallHistoryState extends ConsumerState<CallHistory> {
   void initState() {
     super.initState();
     Future.microtask(() {
-      // ref.read(patientProvider.notifier).getPatientsCallHistory(context);
+      ref.read(patientProvider.notifier).getPatientsCallHistory(context);
     });
 
     // Set up player listeners
@@ -930,7 +930,7 @@ class _AudioPlayerWidgetState extends State<AudioPlayerWidget> {
                     color: Colors.grey[600],
                     size: 20,
                   ),
-                  onPressed: () => null,
+                  onPressed: () {},
                 ),
               ],
             ),
