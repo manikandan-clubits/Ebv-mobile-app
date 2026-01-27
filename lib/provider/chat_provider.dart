@@ -3,19 +3,22 @@ import 'dart:convert';
 import 'dart:developer';
 import 'dart:io';
 import 'package:dio/dio.dart' as dio;
+import 'package:ebv/provider/socket_provider.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fluttertoast/fluttertoast.dart';
 import 'package:socket_io_client/socket_io_client.dart';
 import '../models/chat_model.dart';
 import '../models/group_model.dart';
+import '../models/user_model.dart';
 import '../services/api_service.dart';
-import '../services/socket_service.dart';
+import '../services/socket_service.dart' hide SocketService;
 import 'package:socket_io_client/socket_io_client.dart' as IO;
 import '../services/storage_services.dart';
 import 'package:flutter/material.dart';
 import 'chat_encrpt_provider.dart';
 import '../services/encryptions.dart';
+import '../services/notification_service.dart';
 
 class ChatState {
   final List<ChatUser> chats;
@@ -33,6 +36,10 @@ class ChatState {
   final String? currentUserName;
   final int? currentUserId;
   final int? currentGroupId;
+  final String? currentSingleChatId; // Track current single chat
+  final int? currentSingleChatUserId; // Track current single chat user
+  final bool isLiveScreen;
+  final bool isGrpLiveScreen;
   final bool isConnected;
   final String? error;
   final bool isCreatingGroup;
@@ -43,12 +50,17 @@ class ChatState {
   final Map<int, bool>? messageSeenStatus; // Track seen status for messages
   final int totalUnreadCount;
   final int groupUnreadCount;
+  final int? nextOffset;
+  final bool hasMoreMessages;
+  final bool isOnline;
 
   ChatState({
     this.messageSeenStatus = const {},
     this.totalUnreadCount = 0,
     this.groupUnreadCount = 0,
     this.typingStatus,
+    this.isLiveScreen = false,
+    this.isGrpLiveScreen = false,
     this.typingUserId,
     this.typingStartedAt,
     this.chats = const [],
@@ -66,10 +78,15 @@ class ChatState {
     this.currentUserName,
     this.currentUserId,
     this.currentGroupId,
+    this.currentSingleChatId,
+    this.currentSingleChatUserId,
     this.isConnected = false,
     this.error,
     this.isCreatingGroup = false,
     this.isLoadingMember = false,
+    this.nextOffset,
+    this.hasMoreMessages = true,
+    this.isOnline = false,
   });
 
   ChatState copyWith({
@@ -87,6 +104,8 @@ class ChatState {
     bool? isLoading,
     bool? isUpload,
     bool? chatListLoading,
+    bool? isLiveScreen,
+    bool? isGrpLiveScreen,
     bool? grpMsgLoading,
     bool? chatMsgLoading,
     bool? grpListLoading,
@@ -94,10 +113,15 @@ class ChatState {
     String? currentUserName,
     int? currentUserId,
     int? currentGroupId,
+    String? currentSingleChatId,
+    int? currentSingleChatUserId,
     bool? isConnected,
     String? error,
     bool? isCreatingGroup,
     bool? isLoadingMember,
+    int? nextOffset,
+    bool? hasMoreMessages,
+    bool? isOnline,
   }) {
     return ChatState(
       messageSeenStatus: messageSeenStatus ?? this.messageSeenStatus,
@@ -110,6 +134,8 @@ class ChatState {
       groupMembers: groupMembers ?? this.groupMembers,
       isLoading: isLoading ?? this.isLoading,
       isUpload: isUpload ?? this.isUpload,
+      isLiveScreen: isLiveScreen ?? this.isLiveScreen,
+      isGrpLiveScreen: isGrpLiveScreen ?? this.isGrpLiveScreen,
       grpMsgLoading: grpMsgLoading ?? this.grpMsgLoading,
       chatListLoading: chatListLoading ?? this.chatListLoading,
       chatMsgLoading: chatMsgLoading ?? this.chatMsgLoading,
@@ -118,6 +144,9 @@ class ChatState {
       currentUserId: currentUserId ?? this.currentUserId,
       currentUserName: currentUserName ?? this.currentUserName,
       currentGroupId: currentGroupId ?? this.currentGroupId,
+      currentSingleChatId: currentSingleChatId ?? this.currentSingleChatId,
+      currentSingleChatUserId:
+          currentSingleChatUserId ?? this.currentSingleChatUserId,
       isConnected: isConnected ?? this.isConnected,
       error: error ?? this.error,
       isCreatingGroup: isCreatingGroup ?? this.isCreatingGroup,
@@ -125,29 +154,66 @@ class ChatState {
       typingStatus: typingStatus ?? this.typingStatus,
       typingUserId: typingUserId ?? this.typingUserId,
       typingStartedAt: typingStartedAt ?? this.typingStartedAt,
+      nextOffset: nextOffset ?? this.nextOffset,
+      hasMoreMessages: hasMoreMessages ?? this.hasMoreMessages,
+      isOnline: isOnline ?? this.isOnline,
     );
   }
 }
 
 class ChatNotifier extends StateNotifier<ChatState> {
   final Ref ref;
-  final SocketService socketService;
-  late IO.Socket socket;
+  late SocketService _socketService;
+  IO.Socket get socket => _socketService.socket;
+
   int? _currentUserId;
   String? _currentChatId;
   String? _currentUserName;
   Timer? _activeUsersTimer;
   Timer? _typingTimer;
+  bool _mounted = true; // Track if the notifier is still active
 
-  ChatNotifier(this.ref, this.socketService) : super(ChatState()) {
+  ChatNotifier(this.ref) : super(ChatState()) {
+    _socketService = ref.read(socketServiceProvider);
     initializeSocket();
     loadSingleChatUsers();
     loadGroups();
+
+    // 🔒 Register callback to check if user is viewing a chat
+    NotificationService.setIsViewingChatCallback((chatId) {
+      // Check if user is viewing this specific chat
+      if (state.currentSingleChatId == chatId) {
+        return true;
+      }
+      // Also check by user ID (in case chatId is the user ID)
+      if (state.currentSingleChatUserId?.toString() == chatId) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  @override
+  bool get mounted => _mounted;
+
+  @override
+  void dispose() {
+    _mounted = false;
+    stopActiveUsersPolling();
+    _typingTimer?.cancel();
+    _typingTimer = null;
+    super.dispose();
   }
 
   Future<void> initializeSocket() async {
     await _getCurrentUserId();
     connectToSocket();
+
+    // 🔒 Register callback to check if user is viewing a specific chat
+    NotificationService.setIsViewingChatCallback((chatId) {
+      // Check if user is currently viewing this chat
+      return state.currentSingleChatId == chatId;
+    });
   }
 
   Future<void> _getCurrentUserId() async {
@@ -160,48 +226,34 @@ class ChatNotifier extends StateNotifier<ChatState> {
   }
 
   void connectToSocket() {
-    log("🔌 Initializing socket connection...");
+    _getCurrentUserId();
+    _socketService.connect();
 
-    socket = IO.io(
-      'https://dev-ebv-backend-ffafgsdhg8chbvcy.southindia-01.azurewebsites.net',
-      <String, dynamic>{
-        'transports': ['websocket'],
-        'autoConnect': true,
-        'reconnection': true,
-        'reconnectionAttempts': 5,
-        'forceNew': true,
-      },
-    );
-
-    socket.onConnect((_) {
-      log('✅ Connected to socket server successfully!');
-      log('Socket ID: ${socket.id}');
+    if (_socketService.isConnected) {
       state = state.copyWith(isConnected: true);
-
       if (_currentUserId != null) {
-        log('👤 Registering user with userId: $_currentUserId');
-        socket.emit('register', _currentUserId);
-        log('✅ register event emitted');
+        _socketService.emit('register', _currentUserId);
+      }
+    }
+
+    _socketService.on('connect', (_) {
+      log('✅ Connected to socket server successfully!');
+      state = state.copyWith(isConnected: true);
+      if (_currentUserId != null) {
+        _socketService.emit('register', _currentUserId);
       } else {
         log('⚠️ Warning: _currentUserId is null, cannot join user room');
       }
     });
 
     socket.onDisconnect((reason) {
-      log('❌ Disconnected from socket server');
-      log('Reason: $reason');
+      log('Disconnected from socket server');
       state = state.copyWith(isConnected: false);
     });
 
-    // MARK: - Socket Listeners for Message Seen
     socket.on('messageseenbyreceiver', (data) {
-      log('📩 Message seen by receiver event received: $data');
+      print("callmessageseenbyreceiver");
       _handleMessageSeenByReceiver(data);
-    });
-
-    socket.on('updateGroupMessageSeen', (data) {
-      log('👥 Group message seen event received: $data');
-      _handleGroupMessageSeen(data);
     });
 
     socket.on('editMessageUpdated', (data) {
@@ -210,18 +262,12 @@ class ChatNotifier extends StateNotifier<ChatState> {
     });
 
     socket.on('deleteMessageUpdated', (data) {
-      log('🗑️ Message deleted event received: $data');
-      _handleMessageDeleted(data);
+      log('Message deleted event received: $data');
     });
 
     socket.onConnectError((error) {
-      log('❌ Socket connection error: $error');
+      log('Socket connection error: $error');
       state = state.copyWith(isConnected: false);
-    });
-
-    // MARK: - Typing Indicators
-    socket.on('typing', (data) {
-      _handleTypingEvent(data);
     });
 
     socket.on('typing_response', (data) {
@@ -234,653 +280,366 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
     // MARK: - Message Receiving
     socket.on('receive_message', (data) {
-      log("📩 receive_message event received");
+      log("📩 receive_message event received - Data: ${data.toString().substring(0, data.toString().length > 100 ? 100 : data.toString().length)}...");
       _handleIncomingMessage(data);
-    });
-
-    socket.on('message_response', (data) {
-      log("📩 message_response event received");
-      _handleIncomingMessage(data);
-    });
-
-    // // MARK: - Message Seen Confirmation
-    // socket.on('messageSeen', (data) {
-    //   log('✅ Message seen confirmation received: $data');
-    //   _handleMessageSeenConfirmation(data);
-    // });
-
-    socket.on('groupMessageSeen', (data) {
-      log('👥 Group message seen confirmation received: $data');
-      // _handleGroupMessageSeenConfirmation(data);
     });
   }
 
-  // MARK: - Message Seen Methods (Simplified and Fixed)
-
-  Future<void> markMessagesAsSeen({
-    required int otherUserId,
-    required bool isGroupChat,
-    int? groupId,
-  }) async {
-    try {
-      final currentUserId = state.currentUserId;
-      if (currentUserId == null) return;
-
-      if (isGroupChat && groupId != null) {
-        // Handle group chat
-        await markGroupMessagesAsSeen(groupId: groupId);
-
-        // Update local group messages as seen
-        final updatedGroupMessages =
-            List<GroupMessage>.from(state.groupMessages);
-        bool updated = false;
-
-        for (int i = 0; i < updatedGroupMessages.length; i++) {
-          final message = updatedGroupMessages[i];
-          if (message.groupID == groupId &&
-              message.senderID != currentUserId &&
-              !message.isSeenByReceiver) {
-            updatedGroupMessages[i] = message.copyWith(
-              isSeenByReceiver: true,
-            );
-            updated = true;
-          }
-        }
-
-        if (updated) {
-          state = state.copyWith(groupMessages: updatedGroupMessages);
-        }
-      } else {
-        // Handle individual chat
-        await markAllMessagesFromSenderAsSeen(
-          senderId: otherUserId,
-          receiverId: currentUserId,
-        );
-      }
-
-      log('✅ Messages marked as seen for ${isGroupChat ? 'group $groupId' : 'user $otherUserId'}');
-    } catch (e) {
-      log('❌ Failed to mark messages as seen: $e');
-    }
-  }
+  // Future<void> markMessagesAsSeen({
+  //   required int otherUserId,
+  //   required bool isGroupChat,
+  //   int? groupId,
+  // }) async {
+  //   try {
+  //     final currentUserId = state.currentUserId;
+  //     if (currentUserId == null) return;
+  //     await markAllMessagesFromSenderAsSeen(
+  //       senderId: otherUserId,
+  //       receiverId: currentUserId,
+  //     );
+  //
+  //     log('✅ Messages marked as seen');
+  //   } catch (e) {
+  //     log('Failed to mark messages as seen: $e');
+  //   }
+  // }
 
 // Method 2: Mark all messages from a specific sender as seen
-  Future<void> markAllMessagesFromSenderAsSeen({
-    required int senderId,
-    required int receiverId,
-  }) async {
-    try {
-      log('📝 Marking all messages from sender $senderId as seen');
+//   Future<void> markAllMessagesFromSenderAsSeen({
+//     required int senderId,
+//     required int receiverId,
+//   }) async {
+//     try {
+//       log('📝 Marking all messages from sender $senderId as seen');
+//
+//       final currentUserId = state.currentUserId;
+//       if (currentUserId == null) return;
+//
+//       // Get all unread messages from this sender
+//       final unreadMessages = state.messages.where((msg) {
+//         return msg.senderID == senderId &&
+//             msg.receiverID == receiverId &&
+//             !msg.isSeenByReceiver;
+//       }).toList();
+//
+//       if (unreadMessages.isEmpty) {
+//         log('ℹ️ No unread messages found from sender $senderId');
+//         return;
+//       }
+//
+//       log('📊 Found ${unreadMessages.length} unread messages to mark as seen');
+//
+//       // Update local state first (optimistic update)
+//       final updatedMessages = List<Message>.from(state.messages);
+//
+//       for (int i = 0; i < updatedMessages.length; i++) {
+//         final message = updatedMessages[i];
+//         if (message.senderID == senderId && message.receiverID == receiverId && !message.isSeenByReceiver) {
+//           updatedMessages[i] = message.copyWith(
+//             isSeenByReceiver: true,
+//           );
+//         }
+//       }
+//
+//       state = state.copyWith(messages: updatedMessages);
+//       log('✅ Updated local state for ${unreadMessages.length} messages');
+//
+//       // Update contact status if you have this method
+//       _updateContactSeenStatus(
+//         senderId: senderId,
+//         receiverId: receiverId,
+//       );
+//
+//       // Call API to notify server - use the existing endpoint
+//       final response = await ApiService().post(
+//         '/chat/messages/seenbyreceiver',
+//         {
+//           'senderid': senderId,
+//           'receiverid': receiverId,
+//         },
+//       );
+//
+//       if (response.data == null) {
+//         log('⚠️ No response data received for batch seen');
+//         return;
+//       }
+//       // Handle encrypted response
+//       dynamic result = response.data;
+//       final encryptedData = response.data['encryptedData'];
+//       final iv = response.data['iv'];
+//
+//       if (encryptedData != null && iv != null) {
+//         result = await ApiService().decryptData(encryptedData, iv);
+//       }
+//
+//       final messageData = result['message'] ?? result;
+//       log('✅ All messages from sender marked as seen');
+//     } catch (e, stackTrace) {
+//       log('Stack trace: $stackTrace');
+//     }
+//   }
 
-      final currentUserId = state.currentUserId;
-      if (currentUserId == null) return;
-
-      // Update local state first (optimistic update)
-      bool updated = false;
-      final updatedMessages = List<Message>.from(state.messages);
-
-      for (int i = 0; i < updatedMessages.length; i++) {
-        final message = updatedMessages[i];
-        if (message.senderID == senderId &&
-            message.receiverID == receiverId &&
-            !message.isSeenByReceiver) {
-          updatedMessages[i] = message.copyWith(
-            isSeenByReceiver: true,
-          );
-          updated = true;
-        }
-      }
-
-      if (updated) {
-        state = state.copyWith(messages: updatedMessages);
-      }
-
-      // Update contact status
-      _updateContactSeenStatus(
-        senderId: senderId,
-        receiverId: receiverId,
-      );
-
-      // Call API to notify server
-      final response = await ApiService().post(
-        '/chat/messages/seenbyreceiver',
-        {
-          'senderid': senderId,
-          'receiverid': receiverId,
-        },
-      );
-
-      if (response.data == null) {
-        log('⚠️ No response data received for batch seen');
-        return;
-      }
-
-      // Handle encrypted response
-      dynamic result = response.data;
-      final encryptedData = response.data['encryptedData'];
-      final iv = response.data['iv'];
-
-      if (encryptedData != null && iv != null) {
-        result = ApiService().decryptData(encryptedData, iv);
-      }
-
-      // Extract the message data from response
-      final messageData = result['message'] ?? result;
-
-      // Emit socket event to notify Web/React
-      socket.emit('messageSeen', {
-        'message': messageData,
-        'ReceiverId': receiverId,
-        'SenderId': senderId,
-      });
-
-      log('✅ All messages from sender $senderId marked as seen');
-    } catch (e, stackTrace) {
-      log('❌ Failed to mark messages as seen: $e');
-      log('Stack trace: $stackTrace');
-    }
-  }
-
-// Method 3: Mark group messages as seen
-  Future<void> markGroupMessagesAsSeen({
-    required int groupId,
-  }) async {
-    try {
-      log('📝 Marking group $groupId messages as seen');
-
-      final currentUserId = state.currentUserId;
-      if (currentUserId == null) return;
-
-      // Update local state first (optimistic update)
-      bool updated = false;
-      final updatedGroupMessages = List<GroupMessage>.from(state.groupMessages);
-
-      for (int i = 0; i < updatedGroupMessages.length; i++) {
-        final message = updatedGroupMessages[i];
-        if (message.groupID == groupId &&
-            message.senderID != currentUserId &&
-            !message.isSeenByReceiver) {
-          updatedGroupMessages[i] = GroupMessage(
-            messageID: message.messageID,
-            chatID: message.chatID,
-            senderID: message.senderID,
-            receiverID: message.receiverID,
-            attachment: message.attachment,
-            uploadedUrls: message.uploadedUrls,
-            content: message.content,
-            sentAt: message.sentAt,
-            isDeleted: message.isDeleted,
-            isPinned: message.isPinned,
-            isSeenBySender: message.isSeenBySender,
-            isSeenByReceiver: true,
-            groupID: message.groupID,
-            isSeenAll: 1,
-            author: message.author,
-            iv: message.iv,
-            encryptedAesKeyForSender: message.encryptedAesKeyForSender,
-            groupReceivers: message.groupReceivers,
-          );
-          updated = true;
-        }
-      }
-
-      if (updated) {
-        state = state.copyWith(groupMessages: updatedGroupMessages);
-      }
-
-      // Call API to mark group messages as seen
-      final response = await ApiService().post(
-        '/chat/groups/messageseen',
-        {'groupId': groupId},
-      );
-
-      if (response.data == null) {
-        log('⚠️ No response data received for group seen');
-        return;
-      }
-
-      // Handle encrypted response
-      dynamic result = response.data;
-      final encryptedData = response.data['encryptedData'];
-      final iv = response.data['iv'];
-
-      if (encryptedData != null && iv != null) {
-        result = ApiService().decryptData(encryptedData, iv);
-      }
-
-      // Extract fully seen messages
-      final fullySeenMessages =
-          result['response']?['fullySeenMessages'] as List<dynamic>? ?? [];
-
-      // Emit socket event to notify Web/React
-      socket.emit('groupMessageSeen', {
-        'fullyseenmessages': fullySeenMessages,
-        'GroupID': groupId,
-        'UserID': currentUserId,
-      });
-
-      log('✅ Group messages marked as seen for group $groupId');
-    } catch (e, stackTrace) {
-      log('❌ Failed to mark group messages as seen: $e');
-      log('Stack trace: $stackTrace');
-    }
-  }
-
-// MARK: - Fixed Socket Event Handlers
+  // void updateMessageSeenStatus({required int? messageId, required bool isSeenByReceiver}) {
+  //   if (!mounted) return;
+  //
+  //   try {
+  //     log('🔄 Updating message $messageId: isSeenByReceiver=$isSeenByReceiver');
+  //     // Find the message
+  //     final index = state.messages.indexWhere((msg) => msg.messageID == messageId);
+  //     if (index == -1) {
+  //       log('⚠️ Message not found: $messageId');
+  //       return;
+  //     }
+  //     // Get original message
+  //     final originalMessage = state.messages[index];
+  //     // If already in correct state, no need to update
+  //     if (originalMessage.isSeenByReceiver == isSeenByReceiver) {
+  //       log('✅ Message already has correct status');
+  //       return;
+  //     }
+  //
+  //     // Update ONLY isSeenByReceiver, preserve all other fields
+  //     final updatedMessage = originalMessage.copyWith(
+  //       isSeenByReceiver: isSeenByReceiver,
+  //       isSeenBySender: originalMessage.isSeenBySender, // Preserve sender status
+  //     );
+  //
+  //     // Create new list preserving exact order and structure
+  //     final updatedMessages = List<Message>.from(state.messages);
+  //     updatedMessages[index] = updatedMessage;
+  //
+  //     // Update state without triggering chat list refresh to prevent message collapse
+  //     state = state.copyWith(messages: updatedMessages);
+  //
+  //     log('✅ Updated message $messageId. isSeenByReceiver: ${originalMessage.isSeenByReceiver} -> $isSeenByReceiver (no chat list refresh)');
+  //
+  //   } catch (e) {
+  //     log('❌ Error updating message: $e');
+  //   }
+  // }
 
   void _handleMessageSeenByReceiver(dynamic data) {
-    try {
-      log('📩 Web notified: Message seen by receiver - $data');
+    log('📩 _handleMessageSeenByReceiver called with data type: ${data.runtimeType}');
 
-      if (data is! Map<String, dynamic>) {
-        log('⚠️ Invalid data format for messageseenbyreceiver');
+    final messageId = _extractMessageId(data);
+    if (messageId == null) {
+      log('❌ Could not extract message ID from messageseenbyreceiver event');
+      return;
+    }
+
+    log('🔍 Looking for message with ID: $messageId in ${state.messages.length} messages');
+
+    final index = state.messages.indexWhere((m) => m.messageID == messageId);
+
+    if (index == -1) {
+      log('⚠️ Message $messageId not found in current messages list');
+      return;
+    }
+
+    final oldMessage = state.messages[index];
+
+    if (oldMessage.isSeenByReceiver == true) {
+      log('ℹ️ Message $messageId already marked as seen, skipping');
+      return;
+    }
+
+    log('✅ Updating message $messageId to seen status');
+    final updatedMessages = List<Message>.from(state.messages);
+
+    updatedMessages[index] = oldMessage.copyWith(isSeenByReceiver: true);
+
+    state = state.copyWith(messages: updatedMessages);
+
+    // 🎯 Update chat list seen status as well
+    log('📝 Updating chat list seen status for message: $messageId');
+    _updateChatListSeenStatus(
+        messageId, oldMessage.senderID, oldMessage.receiverID);
+
+    log('🎉 Successfully updated message $messageId seen status on sender side');
+  }
+
+  void markMessageSeen(int messageId) {
+    if (!mounted) return;
+
+    print('🔍 Marking message as seen locally: $messageId');
+
+    final index = state.messages.indexWhere((m) => m.messageID == messageId);
+    if (index == -1) {
+      print('⚠️ Message not found: $messageId');
+      return;
+    }
+
+    final msg = state.messages[index];
+    if (msg.isSeenByReceiver == true) {
+      print('ℹ️ Message already marked as seen: $messageId');
+      return;
+    }
+
+    // Update local state (like React: messageContent.IsSeenByReceiver = true)
+    final updated = List<Message>.from(state.messages);
+    updated[index] = msg.copyWith(isSeenByReceiver: true);
+
+    state = state.copyWith(messages: updated);
+    print('✅ Message marked as seen locally: $messageId');
+  }
+
+  int? _extractMessageId(dynamic data) {
+    try {
+      if (data == null) {
+        log('⚠️ _extractMessageId: data is null');
+        return null;
+      }
+
+      Map<String, dynamic> map;
+      if (data is Map<String, dynamic>) {
+        map = data;
+      } else if (data is Map) {
+        map = Map<String, dynamic>.from(data);
+      } else {
+        log('⚠️ _extractMessageId: data is not a Map, type: ${data.runtimeType}');
+        return null;
+      }
+
+      // Log the structure for debugging
+      log('🔍 _extractMessageId: Checking data structure: ${map.keys.toList()}');
+
+      // Try multiple possible structures
+      int? messageId;
+
+      // Structure 1: Direct MessageID
+      if (map['MessageID'] != null) {
+        messageId = int.tryParse(map['MessageID']?.toString() ?? '');
+        if (messageId != null) {
+          log('✅ Found MessageID directly: $messageId');
+          return messageId;
+        }
+      }
+
+      // Structure 2: message.MessageID
+      if (map['message'] is Map) {
+        final messageMap = Map<String, dynamic>.from(map['message'] as Map);
+        if (messageMap['MessageID'] != null) {
+          messageId = int.tryParse(messageMap['MessageID']?.toString() ?? '');
+          if (messageId != null) {
+            log('✅ Found MessageID in message: $messageId');
+            return messageId;
+          }
+        }
+
+        // Structure 3: message.message.MessageID (nested)
+        if (messageMap['message'] is Map) {
+          final nestedMap =
+              Map<String, dynamic>.from(messageMap['message'] as Map);
+          if (nestedMap['MessageID'] != null) {
+            messageId = int.tryParse(nestedMap['MessageID']?.toString() ?? '');
+            if (messageId != null) {
+              log('✅ Found MessageID in nested message: $messageId');
+              return messageId;
+            }
+          }
+        }
+      }
+
+      log('❌ Could not extract MessageID from data');
+      return null;
+    } catch (e) {
+      log('❌ Error extracting message ID: $e');
+      return null;
+    }
+  }
+
+  // 🎯 Update chat list seen status when a message is marked as seen
+  void _updateChatListSeenStatus(
+      int messageId, int? senderId, int? receiverId) {
+    if (!mounted) return;
+
+    try {
+      final currentUserId = state.currentUserId;
+      if (currentUserId == null || senderId == null || receiverId == null) {
         return;
       }
 
-      // React sends different structures
-      // Try to extract message data
-      dynamic messageData = data;
+      // Find the chat with this user
+      final otherUserId = senderId == currentUserId ? receiverId : senderId;
+      final chatIndex =
+          state.chats.indexWhere((chat) => chat.userID == otherUserId);
 
-      // Structure 1: { message: { message: {...} } }
-      if (data.containsKey('message')) {
-        final nested = data['message'];
-        if (nested is Map<String, dynamic> && nested.containsKey('message')) {
-          messageData = nested['message'];
+      if (chatIndex != -1) {
+        final chat = state.chats[chatIndex];
+
+        // Only update if this is the last message
+        if (chat.messageID == messageId) {
+          log('🔄 Updating chat list seen status for message: $messageId (WITHOUT reordering)');
+
+          final updatedChat = chat.copyWith(
+            isSeenByReceiver: true,
+          );
+
+          // 🎯 CRITICAL: Update in place WITHOUT sorting to prevent list reordering
+          final updatedChats = List<ChatUser>.from(state.chats);
+          updatedChats[chatIndex] = updatedChat;
+
+          if (mounted) {
+            state = state.copyWith(chats: updatedChats);
+            log('✅ Chat list updated with seen status (order preserved)');
+          }
         } else {
-          messageData = nested;
+          log('ℹ️ Message $messageId is not the last message in chat, skipping chat list update');
         }
-      }
-
-      if (messageData is! Map<String, dynamic>) {
-        log('⚠️ Could not extract message data: $data');
-        return;
-      }
-
-      // Extract IDs
-      final messageId = messageData['MessageID'] ?? messageData['messageID'];
-      final senderId = messageData['SenderId'] ??
-          messageData['senderID'] ??
-          messageData['SenderID'];
-      final receiverId = messageData['receiverId'] ??
-          messageData['receiverID'] ??
-          messageData['ReceiverID'];
-
-      if (messageId == null || senderId == null || receiverId == null) {
-        log('⚠️ Missing IDs in message seen event');
-        return;
-      }
-
-      log('🔍 Web read message: messageId=$messageId, senderId=$senderId, receiverId=$receiverId');
-
-      // Convert IDs to int
-      final messageIdInt =
-          messageId is int ? messageId : int.tryParse(messageId.toString());
-      final senderIdInt =
-          senderId is int ? senderId : int.tryParse(senderId.toString());
-      final receiverIdInt =
-          receiverId is int ? receiverId : int.tryParse(receiverId.toString());
-
-      if (messageIdInt == null ||
-          senderIdInt == null ||
-          receiverIdInt == null) {
-        log('⚠️ Invalid ID format');
-        return;
-      }
-
-      // Check if current user sent this message (someone else read it)
-      if (receiverIdInt == state.currentUserId) {
-        // Someone else read MY message (I'm the sender)
-        _updateMessageDeliveryStatus(messageIdInt, isSeenBySender: true);
-        log('✅ Updated my sent message $messageIdInt as seen by receiver');
-      } else if (senderIdInt == state.currentUserId) {
-        // I read someone else's message (I'm the receiver)
-        _updateMessageDeliveryStatus(messageIdInt, isSeenByReceiver: true);
-        log('✅ Updated received message $messageIdInt as seen by me');
-      }
-
-      // Update contact status
-      _updateContactSeenStatus(
-        senderId: senderIdInt,
-        receiverId: receiverIdInt,
-      );
-    } catch (e, stackTrace) {
-      log('❌ Error handling messageseenbyreceiver: $e');
-      log('Stack trace: $stackTrace');
-      log('Problematic data: $data');
-    }
-  }
-
-  void _handleGroupMessageSeen(dynamic data) {
-    try {
-      log('👥 Web notified: Group message seen - $data');
-
-      if (data is! Map<String, dynamic>) {
-        log('⚠️ Invalid data format for updateGroupMessageSeen');
-        return;
-      }
-
-      final groupId = data['GroupID'] ?? data['groupId'];
-      final fullySeenMessages =
-          data['fullyseenmessages'] as List<dynamic>? ?? [];
-      final userId = data['UserID'] ?? data['userId'];
-
-      if (groupId == null) {
-        log('⚠️ No groupId in group message seen event');
-        return;
-      }
-
-      // Convert IDs
-      final groupIdInt =
-          groupId is int ? groupId : int.tryParse(groupId.toString());
-      final userIdInt =
-          userId is int ? userId : int.tryParse(userId?.toString() ?? '');
-
-      if (groupIdInt == null) {
-        log('⚠️ Invalid groupId format');
-        return;
-      }
-
-      // Convert seen message IDs to integers
-      final seenMessageIds = fullySeenMessages
-          .map((id) {
-            if (id is int) return id;
-            if (id is String) return int.tryParse(id);
-            return null;
-          })
-          .whereType<int>()
-          .toList();
-
-      log('🔍 Group seen: groupId=$groupIdInt, userId=$userIdInt, messages=${seenMessageIds.length}');
-
-      // Update group messages as seen
-      _updateGroupMessagesSeenStatus(groupIdInt, seenMessageIds);
-
-      log('✅ Updated group $groupIdInt messages as seen (Web → Flutter)');
-    } catch (e, stackTrace) {
-      log('❌ Error handling updateGroupMessageSeen: $e');
-      log('Stack trace: $stackTrace');
-    }
-  }
-
-// MARK: - Fixed State Update Methods
-
-  void _updateMessageDeliveryStatus(
-    dynamic messageId, {
-    bool isSeenBySender = false,
-    bool isSeenByReceiver = false,
-    bool isRead = false,
-  }) {
-    try {
-      final messageIdInt =
-          messageId is int ? messageId : int.tryParse(messageId.toString());
-      if (messageIdInt == null) return;
-
-      log('🔄 Updating message status: $messageIdInt, isSeenBySender=$isSeenBySender, isSeenByReceiver=$isSeenByReceiver');
-
-      bool updated = false;
-
-      // Update individual messages
-      if (state.messages.isNotEmpty) {
-        final updatedMessages = List<Message>.from(state.messages);
-        for (int i = 0; i < updatedMessages.length; i++) {
-          final message = updatedMessages[i];
-          if (message.messageID == messageIdInt) {
-            updatedMessages[i] = message.copyWith(
-              isSeenBySender: isSeenBySender || message.isSeenBySender,
-              isSeenByReceiver: isSeenByReceiver || message.isSeenByReceiver,
-            );
-            updated = true;
-            break;
-          }
-        }
-        if (updated) {
-          state = state.copyWith(messages: updatedMessages);
-        }
-      }
-
-      // Update group messages
-      if (state.groupMessages.isNotEmpty) {
-        final updatedGroupMessages =
-            List<GroupMessage>.from(state.groupMessages);
-        for (int i = 0; i < updatedGroupMessages.length; i++) {
-          final message = updatedGroupMessages[i];
-          if (message.messageID == messageIdInt) {
-            updatedGroupMessages[i] = GroupMessage(
-              messageID: message.messageID,
-              chatID: message.chatID,
-              senderID: message.senderID,
-              receiverID: message.receiverID,
-              attachment: message.attachment,
-              uploadedUrls: message.uploadedUrls,
-              content: message.content,
-              sentAt: message.sentAt,
-              isDeleted: message.isDeleted,
-              isPinned: message.isPinned,
-              isSeenBySender: isSeenBySender || message.isSeenBySender,
-              isSeenByReceiver: isSeenByReceiver || message.isSeenByReceiver,
-              groupID: message.groupID,
-              isSeenAll: isRead ? 1 : message.isSeenAll,
-              author: message.author,
-              iv: message.iv,
-              encryptedAesKeyForSender: message.encryptedAesKeyForSender,
-              groupReceivers: message.groupReceivers,
-            );
-            updated = true;
-            break;
-          }
-        }
-        if (updated) {
-          state = state.copyWith(groupMessages: updatedGroupMessages);
-        }
-      }
-    } catch (e, stackTrace) {
-      log('❌ Error in _updateMessageDeliveryStatus: $e');
-      log('Stack trace: $stackTrace');
-    }
-  }
-
-  void _updateGroupMessagesSeenStatus(int groupId, List<int> seenMessageIds) {
-    if (seenMessageIds.isEmpty) return;
-
-    try {
-      bool changesMade = false;
-      final updatedGroupMessages = List<GroupMessage>.from(state.groupMessages);
-
-      for (int i = 0; i < updatedGroupMessages.length; i++) {
-        final message = updatedGroupMessages[i];
-
-        if (message.groupID == groupId &&
-            seenMessageIds.contains(message.messageID) &&
-            !message.isSeenByReceiver) {
-          updatedGroupMessages[i] = GroupMessage(
-            messageID: message.messageID,
-            chatID: message.chatID,
-            senderID: message.senderID,
-            receiverID: message.receiverID,
-            attachment: message.attachment,
-            uploadedUrls: message.uploadedUrls,
-            content: message.content,
-            sentAt: message.sentAt,
-            isDeleted: message.isDeleted,
-            isPinned: message.isPinned,
-            isSeenBySender: true,
-            isSeenByReceiver: true,
-            groupID: message.groupID,
-            isSeenAll: 1,
-            author: message.author,
-            iv: message.iv,
-            encryptedAesKeyForSender: message.encryptedAesKeyForSender,
-            groupReceivers: message.groupReceivers,
-          );
-          changesMade = true;
-        }
-      }
-
-      if (changesMade) {
-        state = state.copyWith(groupMessages: updatedGroupMessages);
-        log('✅ Updated ${seenMessageIds.length} group messages as seen');
-      }
-    } catch (e, stackTrace) {
-      log('❌ Error updating group messages seen status: $e');
-      log('Stack trace: $stackTrace');
-    }
-  }
-
-  void _updateContactSeenStatus(
-      {required dynamic senderId, required dynamic receiverId}) {
-    try {
-      final currentUserId = state.currentUserId;
-      if (currentUserId == null) return;
-
-      // Convert IDs to int for comparison
-      final senderIdInt =
-          senderId is int ? senderId : int.tryParse(senderId.toString());
-      final receiverIdInt =
-          receiverId is int ? receiverId : int.tryParse(receiverId.toString());
-
-      if (senderIdInt == null || receiverIdInt == null) return;
-
-      final updatedChats = List<ChatUser>.from(state.chats);
-      bool updated = false;
-
-      for (int i = 0; i < updatedChats.length; i++) {
-        final contact = updatedChats[i];
-
-        // If I received messages from this contact and now I've read them
-        if (contact.userID == senderIdInt && receiverIdInt == currentUserId) {
-          updatedChats[i] = contact.copyWith(
-            isSeenByReceiver: true,
-            unreadCount: 0,
-          );
-          updated = true;
-          log('✅ Updated contact $senderIdInt: I read their messages');
-        }
-        // If I sent messages to this contact and they've read them
-        else if (contact.userID == receiverIdInt &&
-            senderIdInt == currentUserId) {
-          updatedChats[i] = contact.copyWith(
-            isSeenBySender: true,
-          );
-          updated = true;
-          log('✅ Updated contact $receiverIdInt: They read my messages');
-        }
-      }
-
-      if (updated) {
-        state = state.copyWith(chats: updatedChats);
-      }
-    } catch (e, stackTrace) {
-      log('❌ Error updating contact seen status: $e');
-      log('Stack trace: $stackTrace');
-    }
-  }
-
-  Future<void> _autoMarkMessagesAsSeen(int otherUserId) async {
-    try {
-      final currentUserId = state.currentUserId;
-      if (currentUserId == null) return;
-
-      // Check if there are unread messages from this user
-      final hasUnreadMessages = state.messages.any((msg) {
-        return msg.senderID == otherUserId &&
-            msg.receiverID == currentUserId &&
-            !msg.isSeenByReceiver;
-      });
-
-      if (hasUnreadMessages) {
-        log('📱 Auto-marking messages as seen from user $otherUserId');
-
-        await markAllMessagesFromSenderAsSeen(
-          senderId: otherUserId,
-          receiverId: currentUserId,
-        );
+      } else {
+        log('⚠️ Chat not found for otherUserId: $otherUserId');
       }
     } catch (e) {
-      log('❌ Error auto-marking messages as seen: $e');
+      log('Error updating chat list seen status: $e');
     }
   }
 
-  void updateMessageSeenStatus({
+  static int? _parseInt(dynamic value) {
+    if (value == null) return null;
+    if (value is int) return value;
+    if (value is String) return int.tryParse(value);
+    return null;
+  }
+
+  void _updateMessageSeenStatus({
     required int messageId,
     bool isSeenBySender = false,
     bool isSeenByReceiver = false,
   }) {
+    if (!mounted) return;
+
     try {
-      log('🔄 Updating message $messageId seen status locally');
+      log('🔄 Updating message status: $messageId');
 
-      // Update individual messages
-      bool updated = false;
-      final updatedMessages = List<Message>.from(state.messages);
+      // Find index of message to update
+      final index =
+          state.messages.indexWhere((msg) => msg.messageID == messageId);
 
-      for (int i = 0; i < updatedMessages.length; i++) {
-        if (updatedMessages[i].messageID == messageId) {
-          updatedMessages[i] = updatedMessages[i].copyWith(
-            isSeenBySender: isSeenBySender || updatedMessages[i].isSeenBySender,
-            isSeenByReceiver:
-                isSeenByReceiver || updatedMessages[i].isSeenByReceiver,
-          );
-          updated = true;
-          break;
-        }
-      }
+      print("index$index");
+      if (index != -1) {
+        log('📝 Found message at index $index');
 
-      if (updated) {
+        // Create updated message
+        final originalMessage = state.messages[index];
+        final updatedMessage = originalMessage.copyWith(
+          isSeenBySender: isSeenBySender || originalMessage.isSeenBySender,
+          isSeenByReceiver:
+              isSeenByReceiver || originalMessage.isSeenByReceiver,
+        );
+
+        // Create new list with updated message at same position
+        final updatedMessages = List<Message>.from(state.messages);
+        updatedMessages[index] = updatedMessage;
+
+        // Update state
         state = state.copyWith(messages: updatedMessages);
-        log('✅ Message $messageId updated locally');
+      } else {
+        log('⚠️ Message $messageId not found in list of ${state.messages.length} messages');
       }
-    } catch (e) {
-      log('❌ Error updating message seen status locally: $e');
+    } catch (e, stackTrace) {
+      log('Stack trace: $stackTrace');
     }
   }
-
-  void _updateUnreadCounts() {
-    try {
-      // Calculate total unread messages (same as React's totalChatMessage)
-      final totalUnread = state.messages.where((msg) {
-        return msg.senderID != state.currentUserId && !msg.isSeenByReceiver;
-      }).length;
-
-      // Calculate chat count (same as React's chatCount)
-      final chatCount = state.chats.where((chat) {
-        return chat.unreadCount != null &&
-            (chat.unreadCount is List
-                ? (chat.unreadCount as List).isNotEmpty
-                : chat.unreadCount > 0);
-      }).length;
-
-      state = state.copyWith(
-        totalUnreadCount: totalUnread,
-      );
-
-      log('📊 Unread counts updated: Total=$totalUnread, Chats=$chatCount');
-    } catch (e) {
-      log('❌ Error updating unread counts: $e');
-    }
-  }
-
-  void _updateGroupUnreadCounts() {
-    try {
-      // Calculate total unread group messages
-      final totalGroupUnread = state.groupMessages.where((msg) {
-        return msg.senderID != state.currentUserId && !msg.isSeenByReceiver;
-      }).length;
-
-      // Calculate group count
-      final groupCount = state.groups.where((group) {
-        return group.unreadCount > 0;
-      }).length;
-
-      state = state.copyWith(
-        groupUnreadCount: totalGroupUnread,
-      );
-
-      log('📊 Group unread counts updated: Total=$totalGroupUnread, Groups=$groupCount');
-    } catch (e) {
-      log('❌ Error updating group unread counts: $e');
-    }
-  }
-
-  // MARK: - Typing Indicators
 
   void startTyping({
     required int senderId,
@@ -889,19 +648,26 @@ class ChatNotifier extends StateNotifier<ChatState> {
     required int? groupId,
     required bool isGroupChat,
   }) {
-    // Cancel existing timer
     _typingTimer?.cancel();
 
     final typingData = {
       'senderID': senderId,
       'senderName': senderName,
       'receiverID': receiverId,
+      'receiverName': "",
       'groupID': groupId,
       'isGroupChat': isGroupChat,
     };
 
-    log('✍️ Sending start_typing event: $typingData');
-    socket.emit('start_typing', typingData);
+    log('⌨️ Emitting start_typing: senderId=$senderId, receiverId=$receiverId, isGroup=$isGroupChat');
+    socket.emit('typing_response', {
+      "senderID": 6,
+      "senderName": "Ponraj",
+      "receiverID": 61,
+      "receiverName": "Ponraj",
+      "groupID": null,
+      "isGroupChat": false
+    });
 
     // Auto-stop typing after 3 seconds (same as React)
     _typingTimer = Timer(Duration(seconds: 3), () {
@@ -924,20 +690,23 @@ class ChatNotifier extends StateNotifier<ChatState> {
   }) {
     _typingTimer?.cancel();
     _typingTimer = null;
-
     final typingData = {
       'senderID': senderId,
       'senderName': senderName,
       'receiverID': receiverId,
+      'receiverName': "",
       'groupID': groupId,
       'isGroupChat': isGroupChat,
     };
 
-    log('🛑 Sending stop_typing event: $typingData');
+    log('⌨️ Emitting stop_typing: senderId=$senderId, receiverId=$receiverId, isGroup=$isGroupChat');
     socket.emit('stop_typing', typingData);
   }
 
   void _handleTypingEvent(dynamic data) {
+    // Check if the notifier is still mounted before updating state
+    if (!mounted) return;
+
     try {
       Map<String, dynamic> typingData;
 
@@ -948,6 +717,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
       } else if (data is Map) {
         typingData = Map<String, dynamic>.from(data);
       } else {
+        log('⌨️ Invalid typing data format: ${data.runtimeType}');
         return;
       }
 
@@ -956,21 +726,29 @@ class ChatNotifier extends StateNotifier<ChatState> {
           typingData['senderID'] ?? typingData['senderId'] ?? 0;
       final String senderName = typingData['senderName'] ?? '';
 
+      log('⌨️ Received typing_response: senderId=$senderId, senderName=$senderName, isGroup=$isGroupChat');
+
       if (isGroupChat) {
         final int? groupId = typingData['groupID'] ?? typingData['groupId'];
-        if (groupId == state.currentGroupId) {
+        log('⌨️ Group typing: groupId=$groupId, currentGroupId=${state.currentGroupId}');
+        if (groupId == state.currentGroupId && mounted) {
           state = state.copyWith(
             typingStatus: '$senderName is typing...',
             typingUserId: senderId,
           );
+          log('✅ Updated typing status: $senderName is typing...');
         }
       } else {
         final int? receiverId = typingData['receiverID'];
-        if (receiverId == state.currentUserId) {
+        log('⌨️ Single chat typing: receiverId=$receiverId, currentUserId=${state.currentUserId}');
+        if (receiverId == state.currentUserId && mounted) {
           state = state.copyWith(
             typingStatus: '$senderName is typing...',
             typingUserId: senderId,
           );
+          log('✅ Updated typing status: $senderName is typing...');
+        } else {
+          log('⌨️ Typing not for current chat (receiverId=$receiverId, currentUserId=${state.currentUserId})');
         }
       }
     } catch (e) {
@@ -979,6 +757,9 @@ class ChatNotifier extends StateNotifier<ChatState> {
   }
 
   void _handleStopTypingEvent(dynamic data) {
+    // Check if the notifier is still mounted before updating state
+    if (!mounted) return;
+
     try {
       Map<String, dynamic> typingData;
 
@@ -989,27 +770,37 @@ class ChatNotifier extends StateNotifier<ChatState> {
       } else if (data is Map) {
         typingData = Map<String, dynamic>.from(data);
       } else {
+        log('⌨️ Invalid stop typing data format: ${data.runtimeType}');
         return;
       }
 
       final bool isGroupChat = typingData['isGroupChat'] ?? false;
-      final int? senderId = typingData['senderID'] ?? typingData['senderId'];
+      final int senderId =
+          typingData['senderID'] ?? typingData['senderId'] ?? 0;
+
+      log('⌨️ Received stop_typing_response: senderId=$senderId, isGroup=$isGroupChat');
 
       if (isGroupChat) {
         final int? groupId = typingData['groupID'] ?? typingData['groupId'];
-        if (groupId == state.currentGroupId) {
+        log('⌨️ Group stop typing: groupId=$groupId, currentGroupId=${state.currentGroupId}');
+        if (groupId == state.currentGroupId && mounted) {
           state = state.copyWith(
             typingStatus: "",
             typingUserId: null,
           );
+          log('✅ Cleared typing status');
         }
       } else {
         final int? receiverId = typingData['receiverID'];
-        if (receiverId == state.currentUserId) {
+        log('⌨️ Single chat stop typing: receiverId=$receiverId, currentUserId=${state.currentUserId}');
+        if (receiverId == state.currentUserId && mounted) {
           state = state.copyWith(
             typingStatus: "",
             typingUserId: null,
           );
+          log('✅ Cleared typing status');
+        } else {
+          log('⌨️ Stop typing not for current chat (receiverId=$receiverId, currentUserId=${state.currentUserId})');
         }
       }
     } catch (e) {
@@ -1017,33 +808,32 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
   }
 
-  // MARK: - Load Messages (with seen logic)
-
-  Future<void> loadMessages(String chatId, int userId) async {
+  Future<void> loadMessages(String chatId, int userId, {int? offset}) async {
+    // FIX 1: Check if already loading THIS specific offset
     if (state.chatMsgLoading && state.currentChatId == chatId) {
-      log('Already loading messages for chat $chatId, skipping...');
+      print("⏸️ Already loading messages for this chat");
       return;
     }
+    // FIX 2: Default offset should be 0 for first load
+    final currentOffset = offset ?? 0;
+    final bool isLoadingOlderMessages = offset != null && offset != 0;
 
-    _currentChatId = chatId;
+    // FIX 3: Don't clear messages when loading older ones
     state = state.copyWith(
       chatMsgLoading: true,
       currentChatId: chatId,
       error: null,
+      messages: [],
     );
 
     try {
-      // Join chat room
       _joinChatInBackground(chatId);
-
-      final response = await ApiService().post('/chat/messages/singlelist', {
+      final response = await ApiService().post('/chat/messages/single/list', {
         "SelectedUserId": userId,
+        "offset": currentOffset
       }).timeout(const Duration(seconds: 30));
 
-      if (response.data == null) {
-        throw Exception('No response data received');
-      }
-
+      if (response.data == null) throw Exception('No response data received');
       final encryptedData = response.data['encryptedData'];
       final iv = response.data['iv'];
 
@@ -1051,44 +841,109 @@ class ChatNotifier extends StateNotifier<ChatState> {
         throw Exception('Missing encrypted data or IV');
       }
 
-      // Decrypt the main response
-      final result =await ApiService().decryptData(encryptedData, iv);
+      final result = await ApiService().decryptData(encryptedData, iv);
+      List<dynamic> rawMessages = [];
+      int? nextOffset;
 
-      if (result != null && result is List) {
-        List<dynamic> rawMessages = result;
+      if (result is Map) {
+        if (result['message'] == 'No chat found between users') {
+          state = state.copyWith(
+            messages: [],
+            chatMsgLoading: false,
+            nextOffset: null,
+            hasMoreMessages: false,
+            error: null,
+          );
+          return;
+        }
 
-        List<Message> messagesList = rawMessages.map((m) {
-          if (m is Message) {
-            return m;
-          } else if (m is Map<String, dynamic>) {
-            return Message.fromJson(m);
-          } else {
-            throw FormatException('Invalid message format: $m');
+        // FIX 4: Extract messages - check your actual API response
+        if (result['messages'] is List) {
+          rawMessages = result['messages'] as List<dynamic>;
+        } else if (result['data'] is List) {
+          rawMessages = result['data'] as List<dynamic>;
+        } else if (result['Messages'] is List) {
+          rawMessages = result['Messages'] as List<dynamic>;
+        } else {
+          for (var key in result.keys) {
+            if (result[key] is List) {
+              rawMessages = result[key] as List<dynamic>;
+              break;
+            }
           }
-        }).toList();
+        }
 
-        // Process messages with decryption
-        final chatKeysState = ref.read(chatKeysProvider);
-        List<Message> decryptedMessages = await _processMessagesInBatches(
-          messagesList,
-          chatKeysState.senderKeys?.privateKey,
-        );
+        // FIX 5: Extract nextOffset - check different possible key names
+        nextOffset = result['nextOffset'] as int?;
+        nextOffset ??= result['NextOffset'] as int?;
+        nextOffset ??= result['next_offset'] as int?;
+      } else if (result is List) {
+        rawMessages = result;
+      }
 
-        // Sort by latest first
-        decryptedMessages.sort((a, b) => b.sentAt.compareTo(a.sentAt));
+      // Parse messages
+      List<Message> messagesList = [];
+      for (final m in rawMessages) {
+        try {
+          if (m is Map<String, dynamic> || m is Map) {
+            final typedMap = Map<String, dynamic>.from(m as Map);
+            final message = Message.fromJson(typedMap);
+            log('📨 Parsed message ${message.messageID}: replyTo=${message.replyTo?.messageID}');
+            messagesList.add(message);
+          }
+        } catch (e) {
+          log('Error parsing message: $e');
+        }
+      }
 
-        // Update state
+      if (messagesList.isEmpty) {
         state = state.copyWith(
-          messages: decryptedMessages,
           chatMsgLoading: false,
+          nextOffset: null,
+          hasMoreMessages: false,
           error: null,
         );
-        // Auto-mark messages as seen when user opens chat
-        await _autoMarkMessagesAsSeen(userId);
-        // Mark messages as seen if they're from the other user
-        _markMessagesAsSeenInBackground(chatId, userId);
+        return;
+      }
+
+      // Process decryption
+      final chatKeysState = ref.read(chatKeysProvider);
+      List<Message> decryptedMessages = await _processMessagesInBatches(
+        messagesList,
+        chatKeysState.senderKeys?.privateKey,
+      );
+
+      log("decryptedMessagesreply${decryptedMessages.last.replyTo?.content}");
+
+      // FIX 6: Sort correctly for reverse scroll
+      // Newest messages should be at the END of the list
+      decryptedMessages.sort((a, b) => a.sentAt.compareTo(b.sentAt));
+
+      // FIX 7: Combine messages correctly
+      List<Message> combinedMessages;
+      if (isLoadingOlderMessages && state.messages.isNotEmpty) {
+        // For reverse scroll: older messages go at the BEGINNING
+        // Since ListView is reversed, beginning = top of screen
+        combinedMessages = [...decryptedMessages, ...state.messages];
       } else {
-        throw Exception('Failed to decrypt response data');
+        combinedMessages = decryptedMessages;
+      }
+
+      // FIX 8: Update pagination state correctly
+      final hasMore = nextOffset != null && messagesList.isNotEmpty;
+
+      state = state.copyWith(
+        messages: combinedMessages,
+        chatMsgLoading: false,
+        nextOffset: nextOffset,
+        hasMoreMessages: hasMore,
+        error: null,
+      );
+
+      // 🎯 Mark messages as seen when chat screen opens
+      if (!isLoadingOlderMessages && state.isLiveScreen) {
+        // Only mark as seen on initial load when user is viewing the chat
+        await _markMessagesAsSeenOnOpen(userId, combinedMessages);
       }
     } catch (error) {
       log('Error loading messages: $error');
@@ -1099,12 +954,21 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
   }
 
+  Future<void> loadOlderMessages(String chatId, int userId) async {
+    if (state.chatMsgLoading ||
+        !state.hasMoreMessages ||
+        state.nextOffset == null ||
+        state.nextOffset == 0) {
+      return;
+    }
+    await loadMessages(chatId, userId, offset: state.nextOffset);
+  }
+
   Future<void> loadGroupMessages(int groupId) async {
     state = state.copyWith(
       grpMsgLoading: true,
       currentGroupId: groupId,
       error: null,
-      groupMessages: [],
     );
 
     try {
@@ -1128,211 +992,254 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
       final encryptedData = response.data['encryptedData'];
       final iv = response.data['iv'];
-
-      // Handle both encrypted and unencrypted responses
       dynamic decryptedData;
       if (encryptedData != null && iv != null) {
-        decryptedData = ApiService().decryptData(encryptedData, iv);
+        decryptedData = await ApiService().decryptData(encryptedData, iv);
       } else {
-        // If no encryption, use the raw data
         decryptedData = response.data;
       }
-
-      if (decryptedData != null) {
-        List<dynamic> messagesData;
-
-        // Extract the messages list from different possible response structures
-        if (decryptedData is Map && decryptedData.containsKey('messageList')) {
+      List<dynamic> messagesData = [];
+      // Extract the messages list from different possible response structures
+      if (decryptedData is Map) {
+        if (decryptedData.containsKey('messageList')) {
           messagesData = decryptedData['messageList'] as List;
-        } else if (decryptedData is Map &&
-            decryptedData.containsKey('messages')) {
+        } else if (decryptedData.containsKey('messages')) {
           messagesData = decryptedData['messages'] as List;
-        } else if (decryptedData is List) {
-          messagesData = decryptedData;
-        } else {
-          throw Exception(
-              'Unexpected response format: ${decryptedData.runtimeType}');
+        } else if (decryptedData.containsKey('data')) {
+          messagesData = decryptedData['data'] as List;
         }
-
-        // Safe conversion of messages data to GroupMessage objects
-        List<GroupMessage> messagesList = messagesData.map((m) {
-          try {
-            Map<String, dynamic> messageJson;
-
-            if (m is Map<String, dynamic>) {
-              // If it's already Map<String, dynamic>, use it directly
-              messageJson = m;
-            } else if (m is Map) {
-              // If it's a Map but not specifically Map<String, dynamic>, convert it
-              messageJson = Map<String, dynamic>.from(m);
-            } else if (m is String) {
-              // If it's a string, try to parse it as JSON
-              try {
-                messageJson = Map<String, dynamic>.from(jsonDecode(m));
-              } catch (e) {
-                throw Exception('Failed to parse message string as JSON: $e');
-              }
-            } else {
-              throw Exception('Unexpected message data type: ${m.runtimeType}');
-            }
-
-            return GroupMessage.fromJson(messageJson);
-          } catch (e, stackTrace) {
-            log('Error converting message data to GroupMessage: $e');
-            log('Problematic data: $m');
-            log('Stack trace: $stackTrace');
-
-            // Return a default error message instead of crashing
-            return GroupMessage(
-              messageID: DateTime.now().millisecondsSinceEpoch,
-              senderID: 0,
-              content: 'Error loading message: ${e.toString()}',
-              sentAt: DateTime.now(),
-              isDeleted: false,
-              isPinned: false,
-              isSeenBySender: true,
-              isSeenByReceiver: false,
-              groupID: groupId,
-              isSeenAll: 0,
-              author: 'System',
-            );
-          }
-        }).toList();
-
-        final chatKeysState = ref.read(chatKeysProvider);
-        final senderPrivateKey = await chatKeysState.senderKeys?.privateKey;
-        final currentUserId = state.currentUserId;
-
-        print("grpMembersenderPrivateKey$senderPrivateKey");
-
-        // Decrypt each group message
-        List<GroupMessage> decryptedMessages = await Future.wait(
-          messagesList.map((groupMessage) async {
-            try {
-              // Check if message needs decryption
-              final isEncrypted = groupMessage.iv != null &&
-                  (groupMessage.encryptedAesKeyForSender != null ||
-                      groupMessage.groupReceivers != null);
-
-              if (!isEncrypted) {
-                print(
-                    'Group message ${groupMessage.messageID} is not encrypted');
-                return groupMessage;
-              }
-
-              if (senderPrivateKey == null) {
-                print('Missing private key for decryption');
-                return groupMessage.copyWith(
-                  content: '[Encrypted - No Key]',
-                );
-              }
-
-              if (currentUserId == null) {
-                print('Missing current user ID');
-                return groupMessage.copyWith(
-                  content: '[Encrypted - No User ID]',
-                );
-              }
-
-              print('Decrypting group message ${groupMessage.messageID}');
-              print('IV: ${groupMessage.iv}');
-              print(
-                  'Encrypted AES Key: ${groupMessage.encryptedAesKeyForSender}');
-              print('Group Receivers: ${groupMessage.groupReceivers}');
-
-              // Create a proper Message object for decryption
-              final messageForDecryption = Message(
-                messageID: groupMessage.messageID,
-                senderID: groupMessage.senderID,
-                receiverID: 0,
-                content: groupMessage.content,
-                attachment: groupMessage.attachment ?? '',
-                uploadedUrls:
-                    _safeConvertUploadedUrls(groupMessage.uploadedUrls),
-                sentAt: groupMessage.sentAt,
-                isDeleted: groupMessage.isDeleted,
-                isPinned: groupMessage.isPinned,
-                isSeenBySender: groupMessage.isSeenBySender,
-                isSeenByReceiver: groupMessage.isSeenByReceiver,
-                chatID: groupMessage.chatID,
-                type: MessageType.text,
-                isGroup: true,
-                iv: groupMessage.iv,
-                encryptedAesKeyForSender: groupMessage.encryptedAesKeyForSender,
-                groupReceivers: groupMessage.groupReceivers
-                    ?.map((e) => Map<String, String>.from(e))
-                    .toList(),
-              );
-
-              final decryptedContent =
-                  await EncryptServices.decryptMessageGroup(
-                messageData: messageForDecryption,
-                privateKeyRef: senderPrivateKey,
-                currentUserId: currentUserId,
-              );
-
-              if (decryptedContent['text'] != null) {
-                print(
-                    'Successfully decrypted group message: ${decryptedContent['text']}');
-                return groupMessage.copyWith(
-                  content: decryptedContent['text'],
-                );
-              } else {
-                print('Decryption returned null text');
-                return groupMessage.copyWith(
-                  content: '[Decryption Failed]',
-                );
-              }
-            } catch (e, stackTrace) {
-              log('Error decrypting group message ${groupMessage.messageID}: $e');
-              log('Stack trace: $stackTrace');
-
-              // Return the message with error indicator but keep original data
-              return groupMessage.copyWith(
-                content: '[Decryption Error: ${e.toString()}]',
-              );
-            }
-          }),
-        );
-
-        // Sort messages chronologically (oldest first)
-        decryptedMessages.sort((a, b) => a.sentAt.compareTo(b.sentAt));
-
-        state = state.copyWith(
-          groupMessages: decryptedMessages,
-          grpMsgLoading: false,
-          error: null,
-        );
-
-        print('Successfully loaded ${decryptedMessages.length} group messages');
-      } else {
-        throw Exception('Failed to process response data');
+      } else if (decryptedData is List) {
+        messagesData = decryptedData;
       }
-    } catch (error, stackTrace) {
-      log('Error loading group messages: $error');
-      log('Stack trace: $stackTrace');
+
+      List<GroupMessage> messagesList = [];
+      for (var m in messagesData) {
+        try {
+          Map<String, dynamic> messageJson;
+
+          if (m is Map<String, dynamic>) {
+            messageJson = m;
+          } else if (m is Map) {
+            messageJson = Map<String, dynamic>.from(m);
+          } else if (m is String) {
+            try {
+              messageJson = Map<String, dynamic>.from(jsonDecode(m));
+            } catch (e) {
+              continue;
+            }
+          } else {
+            continue;
+          }
+
+          // Convert to GroupMessage
+          final groupMessage = GroupMessage.fromJson(messageJson);
+          messagesList.add(groupMessage);
+        } catch (e, stackTrace) {
+          continue;
+        }
+      }
+
+      // Get encryption keys
+      final chatKeysState = ref.read(chatKeysProvider);
+      final senderPrivateKey = chatKeysState.senderKeys?.privateKey;
+      final currentUserId = state.currentUserId;
+
+      // Decrypt messages
+      List<GroupMessage> decryptedMessages = [];
+      for (var groupMessage in messagesList) {
+        try {
+          // Check if message is encrypted
+          final isEncrypted = groupMessage.iv != null &&
+              groupMessage.iv!.isNotEmpty &&
+              (groupMessage.encryptedAesKeyForSender != null ||
+                  (groupMessage.groupReceivers != null &&
+                      groupMessage.groupReceivers!.isNotEmpty));
+
+          if (!isEncrypted) {
+            decryptedMessages.add(groupMessage);
+            continue;
+          }
+
+          if (senderPrivateKey == null || senderPrivateKey.isEmpty) {
+            decryptedMessages.add(groupMessage.copyWith(
+              content: '[Encrypted - Waiting for keys]',
+            ));
+            continue;
+          }
+
+          if (currentUserId == null) {
+            decryptedMessages.add(groupMessage.copyWith(
+              content: '[Encrypted - User not identified]',
+            ));
+            continue;
+          }
+
+          // Create proper structure for decryption
+          final Map<String, dynamic> messageForDecryption = {
+            'messageID': groupMessage.messageID,
+            'senderID': groupMessage.senderID,
+            'content': groupMessage.content,
+            'iv': groupMessage.iv,
+            'encryptedAesKeyForSender': groupMessage.encryptedAesKeyForSender,
+            'groupReceivers': groupMessage.groupReceivers
+                ?.map((receiver) => {
+                      'receiverId': receiver['receiverId']?.toString(),
+                      'encryptedAesKey':
+                          receiver['encryptedAesKey']?.toString(),
+                    })
+                .toList(),
+          };
+
+          log("_decryptGroupMessageSafe${messageForDecryption['groupReceivers']}");
+
+          // Decrypt the message
+          final decryptedContent = await _decryptGroupMessageSafe(
+            messageData: messageForDecryption,
+            privateKey: senderPrivateKey,
+            currentUserId: currentUserId,
+          );
+
+          if (decryptedContent.isNotEmpty) {
+            // 🎯 Parse reply data from decrypted content
+            String displayContent = decryptedContent;
+            ReplyToMessage? replyTo;
+
+            try {
+              final decoded = jsonDecode(decryptedContent);
+              if (decoded is Map && decoded.containsKey('text')) {
+                displayContent = decoded['text'] ?? '';
+                // Parse replyTo if present in the decrypted content
+                if (decoded.containsKey('replyTo') &&
+                    decoded['replyTo'] != null) {
+                  try {
+                    replyTo = ReplyToMessage.fromJson(
+                        Map<String, dynamic>.from(decoded['replyTo']));
+                  } catch (e) {
+                    log('Error parsing replyTo in loadGroupMessages: $e');
+                  }
+                }
+              }
+            } catch (e) {
+              // Not JSON, use as-is
+              displayContent = decryptedContent;
+            }
+
+            decryptedMessages.add(groupMessage.copyWith(
+              content: displayContent,
+              replyTo: replyTo,
+            ));
+          } else {
+            decryptedMessages.add(groupMessage.copyWith(
+              content: '',
+            ));
+          }
+        } catch (e, stackTrace) {
+          // Add the original message with error indicator
+          decryptedMessages.add(groupMessage.copyWith(
+            content: '',
+          ));
+        }
+      }
+
+      // Sort messages chronologically (oldest first)
+      decryptedMessages.sort((a, b) => a.sentAt.compareTo(b.sentAt));
 
       state = state.copyWith(
-        groupMessages: [],
+        groupMessages: decryptedMessages,
+        grpMsgLoading: false,
+        error: null,
+      );
+    } catch (error, stackTrace) {
+      state = state.copyWith(
         grpMsgLoading: false,
         error: 'Failed to load group messages: ${error.toString()}',
       );
     }
   }
 
-  List<dynamic> _safeConvertUploadedUrls(dynamic uploadedUrls) {
-    if (uploadedUrls == null) return [];
-    if (uploadedUrls is List) return uploadedUrls;
-    if (uploadedUrls is String) {
-      try {
-        final parsed = jsonDecode(uploadedUrls);
-        if (parsed is List) return parsed;
-        if (parsed is String) return [parsed];
-      } catch (e) {
-        return [uploadedUrls];
+  Future<String> _decryptGroupMessageSafe({
+    required Map<String, dynamic> messageData,
+    required String privateKey,
+    required int currentUserId,
+  }) async {
+    try {
+      // Extract data
+      final content = messageData['content']?.toString() ?? '';
+      final iv = messageData['iv']?.toString();
+      final encryptedAesKeyForSender =
+          messageData['encryptedAesKeyForSender']?.toString();
+      final groupReceivers = messageData['groupReceivers'] as List<dynamic>?;
+      if (content.isEmpty) {
+        return '[Empty message]';
       }
+
+      if (iv == null || iv.isEmpty) {
+        return content; // Return original content if not encrypted
+      }
+
+      // Find the correct encrypted AES key
+      String? encKeyB64;
+      final currentUserIdStr = currentUserId.toString();
+
+      // Check group receivers first
+      if (groupReceivers != null && groupReceivers.isNotEmpty) {
+        for (var receiver in groupReceivers) {
+          try {
+            final receiverId = receiver['receiverId']?.toString();
+            final encryptedKey = receiver['encryptedAesKey']?.toString();
+
+            if (receiverId == currentUserIdStr &&
+                encryptedKey != null &&
+                encryptedKey.isNotEmpty) {
+              encKeyB64 = encryptedKey;
+              break;
+            }
+          } catch (e) {
+            continue;
+          }
+        }
+      }
+
+      // Check if current user is the sender
+      if ((encKeyB64 == null || encKeyB64.isEmpty) &&
+          messageData['senderID']?.toString() == currentUserIdStr) {
+        encKeyB64 = encryptedAesKeyForSender;
+        if (encKeyB64 != null && encKeyB64.isNotEmpty) {}
+      }
+
+      if (encKeyB64 == null || encKeyB64.isEmpty) {
+        return '[decryption key]';
+      }
+
+      // Decrypt using your existing EncryptServices
+      final decryptedResult = await EncryptServices.decryptMessageGroup(
+        messageData: Message(
+          messageID: messageData['messageID'] ?? 0,
+          senderID: messageData['senderID'] ?? 0,
+          receiverID: 0,
+          content: content,
+          iv: iv,
+          encryptedAesKeyForSender: encryptedAesKeyForSender,
+          groupReceivers: groupReceivers
+              ?.map((e) => Map<String, String>.from({
+                    'receiverId': e['receiverId']?.toString(),
+                    'encryptedAesKey': e['encryptedAesKey']?.toString(),
+                  }))
+              .toList(),
+          attachment: '',
+          uploadedUrls: [],
+          sentAt: DateTime.now(),
+        ),
+        privateKeyRef: privateKey,
+        currentUserId: currentUserId,
+      );
+
+      log("decryptedResultforgrp$decryptedResult");
+
+      return decryptedResult['text'] ?? '';
+    } catch (e, stackTrace) {
+      return '[Decryption error]';
     }
-    return [];
   }
 
   Future<void> createGroup({
@@ -1345,7 +1252,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         "GroupName": groupName,
         "Username": memberIds,
         "CreatedAt": DateTime.now().toIso8601String(),
-        "CreatedBy": _currentUserId,
+        "CreatedBy": state.currentUserId,
       };
       final response = await ApiService().post('/chat/groups/create', payload);
 
@@ -1368,7 +1275,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         final newGroup = GroupChat.fromJson(decrypted['group']);
         final updatedGroups = List<GroupChat>.from(state.groups)
           ..insert(0, newGroup);
-        state = state.copyWith(groups: updatedGroups, isCreatingGroup: false);
+        state = state.copyWith(groups: updatedGroups, isCreatingGroup: true);
       } else {
         await loadGroups();
         state = state.copyWith(isCreatingGroup: false);
@@ -1382,36 +1289,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
       rethrow;
     }
   }
-
-  void _markMessagesAsSeenInBackground(String chatId, int userId) {
-    Future.microtask(() async {
-      try {
-        final currentUserId = state.currentUserId;
-        if (currentUserId == null) return;
-
-        // Get unread messages from this user
-        final unreadMessages = state.messages.where((msg) {
-          return msg.senderID == userId &&
-              msg.receiverID == currentUserId &&
-              !msg.isSeenByReceiver;
-        }).toList();
-
-        if (unreadMessages.isNotEmpty) {
-          // Mark all messages from this sender as seen (same as React)
-          await markAllMessagesFromSenderAsSeen(
-            senderId: userId,
-            receiverId: currentUserId,
-          );
-
-          log('✅ Marked ${unreadMessages.length} messages as seen from user $userId');
-        }
-      } catch (e) {
-        log('❌ Error marking messages as seen: $e');
-      }
-    });
-  }
-
-  // MARK: - Message Sending/Receiving
 
   Message _mapToMessage(dynamic data) {
     if (data is! Map<String, dynamic>) {
@@ -1495,83 +1372,64 @@ class ChatNotifier extends StateNotifier<ChatState> {
   }
 
   void _handleIncomingMessage(dynamic data) async {
-    print("_handleIncomingMessage$data");
+    if (!mounted) return;
+
     try {
       log("📩 ========== RECEIVING MESSAGE ==========");
-      log("Raw data type: ${data.runtimeType}");
-      log("Raw data: $data");
-
-      // Validate data
       if (data == null) {
-        log('❌ Received null data, ignoring message');
         return;
       }
 
       final chatKeysState = ref.read(chatKeysProvider);
       final senderPrivateKey = await chatKeysState.senderKeys?.privateKey;
       final currentUserId = state.currentUserId;
-
       if (senderPrivateKey == null) {
-        log('❌ Missing sender private key. Cannot decrypt message.');
         return;
       }
 
       if (currentUserId == null) {
-        log('❌ Missing current user ID. Cannot decrypt message.');
         return;
       }
 
       // Convert data to Map
       Map<String, dynamic> messageMap;
-
       if (data is String) {
-        log('📝 Data is String, parsing as JSON...');
         try {
           messageMap = Map<String, dynamic>.from(jsonDecode(data));
           log('✅ Successfully parsed JSON');
         } catch (e) {
-          log('❌ Failed to parse message string as JSON: $e');
           return;
         }
       } else if (data is Map<String, dynamic>) {
-        log('📝 Data is already Map<String, dynamic>');
         messageMap = data;
       } else if (data is Map) {
-        log('📝 Data is Map, converting to Map<String, dynamic>');
         messageMap = Map<String, dynamic>.from(data);
       } else {
-        log('❌ Unexpected message data type: ${data.runtimeType}');
         return;
       }
 
-      log("📋 Message Map: $messageMap");
+      // Log message ID for tracking
+      final messageId =
+          messageMap['MessageID'] ?? messageMap['messageID'] ?? 'unknown';
+      log('📨 Processing message ID: $messageId currentUserId: $currentUserId');
 
       // Check if this is a group message or individual message
       final isGroupChat =
           messageMap['isGroupChat'] ?? messageMap['isGroup'] ?? false;
-      log("📋 Is Group Chat: $isGroupChat");
-
       if (isGroupChat) {
-        log("👥 Handling as GROUP message");
-
         await _handleGroupMessageData(
             messageMap, senderPrivateKey, currentUserId);
       } else {
-        log("👤 Handling as INDIVIDUAL message");
         await _handleIndividualMessageData(
             messageMap, senderPrivateKey, currentUserId);
+        // loadSingleChatUsers();
       }
-
-      log("✅ ========== MESSAGE PROCESSED SUCCESSFULLY ==========");
-    } catch (e, stackTrace) {
-      log('❌ ========== ERROR RECEIVING MESSAGE ==========');
-      log('Error: $e');
-      log('Stack trace: $stackTrace');
-      log('Raw data: $data');
-      log('============================================');
-      state = state.copyWith(
-        error: 'Failed to process incoming message: ${e.toString()}',
-      );
+    } catch (e) {
+      if (mounted) {
+        state = state.copyWith(
+          error: 'Failed to process incoming message: ${e.toString()}',
+        );
+      }
     }
   }
 
@@ -1579,46 +1437,486 @@ class ChatNotifier extends StateNotifier<ChatState> {
       String senderPrivateKey, int currentUserId) async {
     try {
       Message message = Message.fromJson(messageMap);
-      log("✅ Individual Message object created successfully");
-      log("Message ID: ${message.messageID}");
-      log("Sender ID: ${message.senderID}");
-      log("Receiver ID: ${message.receiverID}");
+      if (message.receiverID == null) {
+        return;
+      }
+      final receiverIdInt =
+          int.tryParse(message.receiverID.toString()) ?? message.receiverID;
+      final currentUserIdInt =
+          int.tryParse(currentUserId.toString()) ?? currentUserId;
 
-      var decryptedContent;
+      log('🔍 Type-safe comparison: receiverIdInt=$receiverIdInt vs currentUserIdInt=$currentUserIdInt');
 
-      // Check if message is encrypted
+      // if (receiverIdInt != currentUserIdInt) {
+      //   log('⛔ MESSAGE WILL BE IGNORED AND NOT DISPLAYED');
+      //   return;
+      // }
+
+      Map<String, dynamic> decryptedContent;
+      ReplyToMessage? replyTo;
+
       final isEncrypted = message.iv != null &&
           (message.encryptedAesKeyForSender != null ||
               message.encryptedAesKeyForReceiver != null);
 
       if (!isEncrypted) {
-        log('🔓 Individual message is not encrypted, using original content');
         decryptedContent = {'text': message.content};
       } else {
-        log('🔐 Individual message is encrypted, decrypting...');
         decryptedContent = await EncryptServices.decryptMessage(
           message,
           senderPrivateKey,
           currentUserId,
         );
-        log('✅ Individual message decrypted');
       }
 
-      // Ensure decryptedContent has the expected format
-      if (decryptedContent == null ||
-          (decryptedContent is Map && decryptedContent['text'] == null)) {
-        log('⚠️ Individual message decryption failed or returned null content');
+      if ((decryptedContent['text'] == null)) {
         decryptedContent = {'text': '[Decryption Failed]'};
       }
 
-      log("📝 Individual message decrypted content: ${decryptedContent['text']}");
+      // 🎯 Parse the decrypted content - it may be a JSON object with text + replyTo
+      String actualContent = decryptedContent['text'] ?? '';
+      try {
+        final parsedContent = jsonDecode(actualContent);
+        if (parsedContent is Map && parsedContent.containsKey('text')) {
+          // Content is an object with text + replyTo
+          actualContent = parsedContent['text'] ?? '';
+          if (parsedContent['replyTo'] != null) {
+            replyTo = ReplyToMessage.fromJson(
+                Map<String, dynamic>.from(parsedContent['replyTo']));
+          }
+        }
+      } catch (e) {
+        // Content is just a plain string, not JSON
+        log('Content is plain text, not JSON object');
+      }
 
-      // Update message with decrypted content
+      // Determine the other user ID (for chat identification)
+      final otherUserId = message.senderID == currentUserId
+          ? message.receiverID
+          : message.senderID;
+
+      // Check if user is currently viewing this specific chat
+      final isCurrentlyViewingThisChat =
+          state.currentSingleChatUserId == otherUserId;
+      final isMessageFromCurrentUser = message.senderID == currentUserId;
+
+      // Calculate seen status
+      bool isSeenBySender = message.isSeenBySender;
+      bool isSeenByReceiver = message.isSeenByReceiver;
+
+      if (isMessageFromCurrentUser) {
+        // If current user sent the message
+        isSeenBySender = true; // Sender always sees their own messages
+        isSeenByReceiver = false; // Receiver hasn't seen it yet
+      } else {
+        // If current user received the message
+        if (isCurrentlyViewingThisChat && state.isLiveScreen) {
+          // Auto-mark as seen if viewing chat
+          isSeenByReceiver = true;
+
+          // Notify sender that message has been seen
+          Future.microtask(() {
+            try {
+              socket.emit('messageSeen', {
+                'message': message,
+                'SenderId': message.senderID,
+                'ReceiverId': message.receiverID,
+                'MessageID': message.messageID,
+              });
+              log('✅ Auto-marked received message as seen and notified sender');
+            } catch (e) {
+              log('Error emitting auto-seen socket event: $e');
+            }
+          });
+        }
+      }
+
+      // Update message with decrypted content and parsed replyTo
       final decryptedMessage = Message(
         messageID: message.messageID,
         senderID: message.senderID,
         receiverID: message.receiverID,
-        content: decryptedContent['text'] ?? message.content,
+        content: actualContent, // Use parsed text content
+        attachment: message.attachment,
+        uploadedUrls: message.uploadedUrls,
+        sentAt: message.sentAt,
+        isDeleted: message.isDeleted,
+        isPinned: message.isPinned,
+        isSeenBySender: isSeenBySender,
+        isSeenByReceiver: isSeenByReceiver,
+        chatID: message.chatID,
+        type: message.type,
+        isGroup: false,
+        iv: message.iv,
+        encryptedAesKeyForSender: message.encryptedAesKeyForSender,
+        encryptedAesKeyForReceiver: message.encryptedAesKeyForReceiver,
+        groupReceivers: message.groupReceivers,
+        isSending: false,
+        replyTo: replyTo, // 🎯 Use parsed replyTo from Content
+      );
+
+      // 🎯 Handle optimistic message replacement
+      if (isMessageFromCurrentUser) {
+        final now = DateTime.now();
+        final sendingMessageIndex = state.messages.indexWhere((msg) =>
+            msg.isSending == true &&
+            msg.senderID == currentUserId &&
+            msg.receiverID == message.receiverID &&
+            msg.content == decryptedMessage.content &&
+            now.difference(msg.sentAt).inSeconds.abs() <= 5);
+
+        if (sendingMessageIndex != -1) {
+          final updatedMessages = List<Message>.from(state.messages);
+          updatedMessages.removeAt(sendingMessageIndex);
+          if (mounted) {
+            state = state.copyWith(messages: updatedMessages);
+          }
+          log('🔄 Replaced optimistic message with server response');
+        }
+      }
+
+      _addMessageToState(decryptedMessage, prepend: false);
+      _updateChatListWithNewMessage(
+        decryptedMessage,
+        originalMessage: message,
+        isUnread: state.isLiveScreen ? false : true,
+      );
+
+      log('✅ Processed message: viewing chat: $isCurrentlyViewingThisChat');
+    } catch (e, stackTrace) {
+      log('❌ Error in _handleIndividualMessageData: $e');
+      log('Stack trace: $stackTrace');
+      rethrow;
+    }
+  }
+
+  void _updateChatListWithNewMessage(Message message,
+      {Message? originalMessage, bool isUnread = false}) {
+    if (!mounted) return;
+
+    try {
+      final currentUserId = state.currentUserId;
+      if (currentUserId == null) {
+        return;
+      }
+
+      final otherUserId = message.senderID == currentUserId
+          ? message.receiverID
+          : message.senderID;
+
+      // Find the existing chat user in the list
+      final existingUserIndex =
+          state.chats.indexWhere((chatUser) => chatUser.userID == otherUserId);
+
+      if (existingUserIndex != -1) {
+        final existingUser = state.chats[existingUserIndex];
+
+        // 🔒 DUPLICATE CHECK: If this message is already the last message, don't process again
+        if (existingUser.messageID == message.messageID) {
+          return;
+        }
+
+        // 🎯 Determine display message for chat list
+        String displayMessage;
+
+        // Check if this is a reply message
+        if (message.replyTo != null) {
+          // For reply messages, show "Replying to [content]"
+          final repliedContent = message.replyTo!.content ?? 'Message';
+          displayMessage =
+              '↩️ Replying to: ${repliedContent.length > 30 ? repliedContent.substring(0, 30) + '...' : repliedContent}';
+        } else if (message.content.isNotEmpty) {
+          displayMessage = message.content;
+        } else if (message.uploadedUrls.isNotEmpty) {
+          displayMessage = '📎 Attachment';
+        } else {
+          displayMessage = 'Message';
+        }
+
+        // 🎯 Use decrypted content for lastMessage display
+        // This ensures users see the actual message content in the chat list
+        final lastMessageContent = displayMessage;
+        final isNewForCurrentUser = message.senderID != currentUserId;
+
+        // If isUnread is true, it means user is NOT viewing the chat, so highlight and increment
+        final shouldHighlight = isNewForCurrentUser && isUnread;
+
+        // Create updated chat user
+        final currentUnreadCount = existingUser.unreadMessageCount ?? 0;
+
+        // 🎯 Unread count logic:
+        // - If message from other user AND user NOT viewing chat: increment
+        // - If message from other user AND user IS viewing chat: reset to 0
+        // - If message from current user: keep existing count (don't change)
+        int newUnreadCount;
+        if (message.senderID == currentUserId) {
+          newUnreadCount = currentUnreadCount;
+        } else if (isUnread) {
+          // Message from other user AND user NOT viewing chat - increment
+          newUnreadCount = currentUnreadCount + 1;
+          log('📥 Received message while NOT viewing - incrementing: $currentUnreadCount → $newUnreadCount');
+        } else {
+          // Message from other user AND user IS viewing chat - reset to 0
+          newUnreadCount = 0;
+          log('👁️ Received message while viewing - resetting to 0');
+        }
+
+        final updatedUser = existingUser.copyWith(
+          lastMessage:
+              lastMessageContent, // Use original encrypted content if available
+          lastMessageTime: message.sentAt,
+          isSeenByReceiver: message.senderID == currentUserId
+              ? message.isSeenByReceiver
+              : !isUnread, // If I received it: true if NOT unread (i.e. seen), false if unread
+          isSeenBySender: message.senderID == currentUserId
+              ? message.isSeenBySender
+              : true, // If I received it, mark as seen by sender (they sent it)
+          chatID: message.chatID ?? existingUser.chatID,
+          messageID: message.messageID,
+          receiverID:
+              message.receiverID, // 🎯 Set receiverID for highlighting logic
+          senderID: message.senderID,
+          isLastMessageNew: shouldHighlight,
+          unreadMessageCount: newUnreadCount,
+          iv: originalMessage?.iv ?? message.iv,
+          encryptedAesKeyForSender: originalMessage?.encryptedAesKeyForSender ??
+              message.encryptedAesKeyForSender,
+          encryptedAesKeyForReceiver:
+              originalMessage?.encryptedAesKeyForReceiver ??
+                  message.encryptedAesKeyForReceiver,
+          decryptedLastMessage: displayMessage,
+        );
+
+        // 🎯 FIX: Update in place and resort by lastMessageTime instead of moving to top
+        final List<ChatUser> updatedChats = List<ChatUser>.from(state.chats);
+        updatedChats[existingUserIndex] = updatedUser;
+
+        // Sort by lastMessageTime (most recent first) to maintain consistent order
+        updatedChats.sort((a, b) {
+          final aTime = a.lastMessageTime;
+          final bTime = b.lastMessageTime;
+
+          if (aTime != null && bTime != null) {
+            return bTime.compareTo(aTime);
+          } else if (aTime != null) {
+            return -1; // a comes first
+          } else if (bTime != null) {
+            return 1; // b comes first
+          } else {
+            return 0; // maintain order
+          }
+        });
+
+        // Ensure robust state update with new list reference
+        if (mounted) {
+          // Force a new list reference to ensure Riverpod detects the change
+          final newChatsList = List<ChatUser>.from(updatedChats);
+          state = state.copyWith(chats: newChatsList);
+          final verifyChat = state.chats.firstWhere(
+              (c) => c.userID == otherUserId,
+              orElse: () => updatedUser);
+        }
+      } else {
+        loadSingleChatUsers();
+      }
+    } catch (e) {}
+  }
+
+// Helper method to move chat to top of list
+  List<ChatUser> _moveChatToTopList(List<ChatUser> chats, int userId) {
+    try {
+      final userIndex = chats.indexWhere((chat) => chat.userID == userId);
+      if (userIndex != -1) {
+        final user = chats.removeAt(userIndex);
+        chats.insert(0, user);
+      }
+
+      return chats;
+    } catch (e) {
+      return chats;
+    }
+  }
+
+  void forceRefreshChatList() {
+    if (!mounted) return;
+    // Force a complete state update to trigger UI rebuild
+    state = state.copyWith(
+      chats: [...state.chats], // Create new list reference
+      error: null, // Clear any error to force rebuild
+    );
+  }
+
+  Future<void> markSingleChatAsRead(int otherUserId) async {
+    if (!mounted) return;
+
+    try {
+      final currentUserId = state.currentUserId;
+      if (currentUserId == null) {
+        return;
+      }
+      log('📝 Marking single chat as read for user $otherUserId');
+      // Update local state immediately for instant UI feedback
+      final updatedChats = state.chats.map((chat) {
+        if (chat.userID == otherUserId) {
+          return chat.copyWith(
+            isSeenByReceiver: true, // Mark as seen by current user (receiver)
+            isSeenBySender: true, // Also mark as seen by sender to unhighlight
+            isLastMessageNew: false, // Remove highlighting
+            unreadMessageCount: 0, // Clear unread count
+          );
+        }
+        return chat;
+      }).toList();
+
+      if (mounted) {
+        state = state.copyWith(chats: [...updatedChats]);
+      }
+      log('✅ Single chat marked as read for user $otherUserId');
+    } catch (e) {
+      log('Error marking single chat as read: $e');
+    }
+  }
+
+  /// Set current single chat context for live updates
+  void setCurrentChatContext(
+      {required String chatId, required int otherUserId}) {
+    if (!mounted) return;
+    log('📱 Setting current chat context: chatId=$chatId, otherUserId=$otherUserId');
+    state = state.copyWith(
+        currentSingleChatId: chatId,
+        currentSingleChatUserId: otherUserId,
+        isLiveScreen: true);
+  }
+
+  /// Mark messages as seen when chat screen opens
+  Future<void> _markMessagesAsSeenOnOpen(
+      int otherUserId, List<Message> messages) async {
+    if (!mounted) return;
+
+    try {
+      final currentUserId = state.currentUserId;
+      if (currentUserId == null) return;
+
+      // 🎯 STEP 1: Analyze the list and find ALL messages where isSeenByReceiver is false
+      final unreadMessages = messages.where((msg) {
+        return msg.senderID == otherUserId ||
+            msg.receiverID == currentUserId ||
+            !msg.isSeenByReceiver;
+      }).toList();
+
+      if (unreadMessages.isEmpty) {
+        log('ℹ️ No unread messages to mark as seen');
+        return;
+      }
+
+      log('📝 Found ${unreadMessages.length} unread messages to mark as seen');
+      log('📋 Message IDs: ${unreadMessages.map((m) => m.messageID).toList()}');
+
+      // 🎯 STEP 2: Update local state FIRST to mark all messages as seen
+      final updatedMessages = messages.map((msg) {
+        if (msg.senderID == otherUserId &&
+            msg.receiverID == currentUserId &&
+            !msg.isSeenByReceiver) {
+          return msg.copyWith(isSeenByReceiver: true);
+        }
+        return msg;
+      }).toList();
+
+      if (mounted) {
+        state = state.copyWith(messages: updatedMessages);
+        log('✅ Updated local state: marked ${unreadMessages.length} messages as seen');
+      }
+
+      // 🎯 STEP 3: Update sender status one by one using the existing messageSeen event
+      log('📤 Sending messageSeen events to update sender...');
+      for (int i = 0; i < unreadMessages.length; i++) {
+        final message = unreadMessages[i];
+
+        try {
+          // Use the exact format that's already working in your codebase
+          socket.emit('messageSeen', {
+            'message': message,
+            'SenderId': message.senderID,
+            'ReceiverId': message.receiverID,
+          });
+
+          log('📤 Emitted messageSeen for message ${message.messageID} (${i + 1}/${unreadMessages.length})');
+
+          // Small delay between emissions to avoid overwhelming the socket
+          if (i < unreadMessages.length - 1) {
+            await Future.delayed(const Duration(milliseconds: 50));
+          }
+        } catch (e) {
+          log('❌ Error emitting messageSeen for message ${message.messageID}: $e');
+        }
+      }
+
+      log('🎉 Successfully marked ${unreadMessages.length} messages as seen and notified sender');
+    } catch (e) {
+      log('❌ Error marking messages as seen on open: $e');
+    }
+  }
+
+  void setGrpCurrentChatContext() {
+    state = state.copyWith(isGrpLiveScreen: true);
+  }
+
+  clearGrpCurrentChatContext() {
+    state = state.copyWith(isGrpLiveScreen: false);
+  }
+
+  void clearCurrentChatContext() {
+    // Store the current chat ID BEFORE clearing it
+    final currentChatId = state.currentSingleChatId;
+    final currentChatUserId = state.currentSingleChatUserId;
+
+    log("📱 Clearing current chat context - Current ID: $currentChatId, User ID: $currentChatUserId");
+
+    // Clear the state first
+    state = state.copyWith(
+      currentSingleChatId: "",
+      currentSingleChatUserId: 0,
+      isLiveScreen: false,
+    );
+
+    log("✅ State cleared - New ID: ${state.currentSingleChatId}, New User ID: ${state.currentSingleChatUserId}");
+
+    // Now use the stored values to leave the chat
+    if (currentChatId != null) {
+      try {
+        _leaveChatInBackground(int.parse(currentChatId));
+        log("📤 Left chat in background: $currentChatId");
+      } catch (e) {
+        log("❌ Error leaving chat: $e");
+      }
+    }
+
+    if (!mounted) return;
+  }
+
+  void _addMessageToState(Message message, {bool prepend = true}) {
+    if (!mounted) return;
+
+    // For individual messages, generate a chatID if it doesn't exist
+    Message messageToAdd = message;
+    if (message.chatID == null && !message.isGroup) {
+      // Generate chatID from sender and receiver IDs for individual messages
+      final senderID = message.senderID.toString();
+      final receiverID = message.receiverID.toString();
+      
+      // Create a consistent chatID (sort IDs to ensure same chat has same ID)
+      final ids = [senderID, receiverID];
+      ids.sort();
+      final generatedChatID = '${ids[0]}_${ids[1]}';
+      
+      log('🆔 Generated chatID for message: $generatedChatID');
+      
+      // Create new message with chatID
+      messageToAdd = Message(
+        messageID: message.messageID,
+        senderID: message.senderID,
+        receiverID: message.receiverID,
+        content: message.content,
         attachment: message.attachment,
         uploadedUrls: message.uploadedUrls,
         sentAt: message.sentAt,
@@ -1626,52 +1924,72 @@ class ChatNotifier extends StateNotifier<ChatState> {
         isPinned: message.isPinned,
         isSeenBySender: message.isSeenBySender,
         isSeenByReceiver: message.isSeenByReceiver,
-        chatID: message.chatID,
+        chatID: generatedChatID as dynamic,
         type: message.type,
-        isGroup: false, // Explicitly set to false for individual messages
+        isGroup: false,
         iv: message.iv,
         encryptedAesKeyForSender: message.encryptedAesKeyForSender,
         encryptedAesKeyForReceiver: message.encryptedAesKeyForReceiver,
         groupReceivers: message.groupReceivers,
-        isSending: false,
-        error: null,
+        isSending: message.isSending,
+        replyTo: message.replyTo,
       );
-      _updateMessageDeliveryStatus(message.messageID, isSeenBySender: true);
-
-      // Add to individual messages state
-      _addMessageToState(decryptedMessage, prepend: true);
-    } catch (e, stackTrace) {
-      log('Error processing individual message data: $e');
-      log('Stack trace: $stackTrace');
-      rethrow;
-    }
-  }
-
-  void _addMessageToState(Message message, {bool prepend = true}) {
-    if (message.chatID == null && !message.isGroup) {
-      return;
     }
 
+    // Check if message already exists
     final existingMessageIndex =
-        state.messages.indexWhere((m) => m.messageID == message.messageID);
+        state.messages.indexWhere((m) => m.messageID == messageToAdd.messageID);
 
     if (existingMessageIndex != -1) {
+      // Message already exists - update it
+      log('🔄 Updating existing message: ${messageToAdd.messageID}');
       final updatedMessages = List<Message>.from(state.messages);
-      updatedMessages[existingMessageIndex] = message;
-      state = state.copyWith(messages: updatedMessages);
-    } else {
-      final updatedMessages = List<Message>.from(state.messages);
-      if (prepend) {
-        updatedMessages.insert(0, message);
-      } else {
-        updatedMessages.add(message);
+      updatedMessages[existingMessageIndex] = messageToAdd;
+
+      if (mounted) {
+        state = state.copyWith(messages: updatedMessages);
       }
-      updatedMessages.sort((a, b) => b.sentAt.compareTo(a.sentAt));
-      state = state.copyWith(messages: updatedMessages);
+    } else {
+      // New message - add it in chronological order (oldest first, newest last)
+      log('➕ Adding new message: ${messageToAdd.messageID}, timestamp: ${messageToAdd.sentAt}');
+      final updatedMessages = List<Message>.from(state.messages);
+
+      if (updatedMessages.isEmpty) {
+        // First message
+        updatedMessages.add(messageToAdd);
+        log('📍 Added first message');
+      } else {
+        // Find correct position using binary search for efficiency
+        int insertIndex = updatedMessages.length;
+
+        // Iterate from start to find where to insert (chronological order)
+        for (int i = 0; i < updatedMessages.length; i++) {
+          if (message.sentAt.isBefore(updatedMessages[i].sentAt)) {
+            insertIndex = i;
+            break;
+          }
+        }
+
+        updatedMessages.insert(insertIndex, message);
+        log('📍 Inserted message at index: $insertIndex of ${updatedMessages.length}');
+        log('   Message timestamp: ${message.sentAt}');
+        if (insertIndex > 0) {
+          log('   Previous message timestamp: ${updatedMessages[insertIndex - 1].sentAt}');
+        }
+        if (insertIndex < updatedMessages.length - 1) {
+          log('   Next message timestamp: ${updatedMessages[insertIndex + 1].sentAt}');
+        }
+      }
+
+      if (mounted) {
+        state = state.copyWith(messages: updatedMessages);
+      }
     }
   }
 
   void _addGroupMessageToState(GroupMessage message) {
+    if (!mounted) return;
+
     final existingIndex =
         state.groupMessages.indexWhere((m) => m.messageID == message.messageID);
 
@@ -1679,11 +1997,15 @@ class ChatNotifier extends StateNotifier<ChatState> {
       final updatedMessages = List<GroupMessage>.from(state.groupMessages);
       updatedMessages[existingIndex] = message;
       updatedMessages.sort((a, b) => a.sentAt.compareTo(b.sentAt));
-      state = state.copyWith(groupMessages: updatedMessages);
+      if (mounted) {
+        state = state.copyWith(groupMessages: updatedMessages);
+      }
     } else {
       final updatedMessages = List<GroupMessage>.from(state.groupMessages);
       _insertMessageChronological(updatedMessages, message);
-      state = state.copyWith(groupMessages: updatedMessages);
+      if (mounted) {
+        state = state.copyWith(groupMessages: updatedMessages);
+      }
     }
   }
 
@@ -1706,16 +2028,72 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
   Future<void> _handleGroupMessageData(Map<String, dynamic> messageMap,
       String senderPrivateKey, int currentUserId) async {
-    print("senderPrivateKey$senderPrivateKey");
+    if (!mounted) return;
+
     try {
-      // Convert to GroupMessage format
       GroupMessage groupMessage = _mapToGroupMessage(messageMap);
-      log("✅ Group Message object created successfully");
-      log("Group Message ID: ${groupMessage.messageID}");
-      log("Group ID: ${groupMessage.groupID}");
-      log("Sender ID: ${groupMessage.senderID}");
 
       var decryptedContent;
+      bool isAttachment = false;
+      String attachmentType = '';
+      List<String> uploadedUrls = [];
+      // Check if message has attachments - FIXED VERSION
+      if (groupMessage.uploadedUrls != null) {
+        try {
+          // Convert dynamic to List and check if it's not empty
+          List<dynamic> urlsList = [];
+
+          if (groupMessage.uploadedUrls is String) {
+            // If it's a string, try to parse it as JSON
+            try {
+              final parsed = jsonDecode(groupMessage.uploadedUrls as String);
+              if (parsed is List) {
+                urlsList = parsed;
+              } else {
+                urlsList = [groupMessage.uploadedUrls];
+              }
+            } catch (e) {
+              urlsList = [groupMessage.uploadedUrls];
+            }
+          } else if (groupMessage.uploadedUrls is List) {
+            urlsList = groupMessage.uploadedUrls as List<dynamic>;
+          }
+
+          // Convert to List<String>
+          final List<String> stringUrls = urlsList
+              .where((item) => item != null)
+              .map((item) => item.toString())
+              .toList();
+
+          if (stringUrls.isNotEmpty) {
+            isAttachment = true;
+            uploadedUrls = stringUrls;
+
+            // Determine attachment type
+            bool hasPdf =
+                stringUrls.any((url) => url.toLowerCase().endsWith('.pdf'));
+            bool hasImage = stringUrls.any((url) {
+              final lowerUrl = url.toLowerCase();
+              return lowerUrl.endsWith('.jpg') ||
+                  lowerUrl.endsWith('.jpeg') ||
+                  lowerUrl.endsWith('.png') ||
+                  lowerUrl.endsWith('.gif') ||
+                  lowerUrl.endsWith('.webp');
+            });
+
+            if (hasPdf) {
+              attachmentType = 'PDF';
+            } else if (hasImage) {
+              attachmentType = 'Image';
+            } else {
+              attachmentType = 'File';
+            }
+            log('📎 Attachment detected: $attachmentType, URLs: $uploadedUrls');
+          }
+        } catch (e) {
+          log('⚠️ Error processing uploadedUrls: $e');
+        }
+      }
 
       // Check if message is encrypted
       final isEncrypted = groupMessage.iv != null &&
@@ -1724,18 +2102,25 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
       if (!isEncrypted) {
         log('🔓 Group message is not encrypted, using original content');
-        decryptedContent = {'text': groupMessage.content};
+        if (isAttachment) {
+          decryptedContent = {
+            'text': 'Attachment',
+            'attachmentType': attachmentType
+          };
+        } else {
+          decryptedContent = {'text': groupMessage.content};
+        }
       } else {
         log('🔐 Group message is encrypted, decrypting...');
 
-        // Create a Message object for decryption (since decryptMessageGroup expects Message type)
+        // Create a Message object for decryption
         final messageForDecryption = Message(
           messageID: groupMessage.messageID,
           senderID: groupMessage.senderID,
           receiverID: 0,
           content: groupMessage.content,
           attachment: groupMessage.attachment ?? '',
-          uploadedUrls: _safeConvertUploadedUrls(groupMessage.uploadedUrls),
+          uploadedUrls: uploadedUrls, // Use the processed list
           sentAt: groupMessage.sentAt,
           isDeleted: groupMessage.isDeleted,
           isPinned: groupMessage.isPinned,
@@ -1756,27 +2141,63 @@ class ChatNotifier extends StateNotifier<ChatState> {
           privateKeyRef: senderPrivateKey,
           currentUserId: currentUserId,
         );
-        log('✅ Group message decrypted');
       }
 
       // Ensure decryptedContent has the expected format
       if (decryptedContent == null ||
           (decryptedContent is Map && decryptedContent['text'] == null)) {
-        log('⚠️ Group message decryption failed or returned null content');
         decryptedContent = {'text': '[Decryption Failed]'};
       }
 
-      log("📝 Group message decrypted content: ${decryptedContent['text']}");
+      // 🎯 Parse reply data from decrypted content
+      ReplyToMessage? replyToMessage;
+      String displayContent;
 
-      // Update group message with decrypted content
+      try {
+        if (decryptedContent['text'] != null &&
+            decryptedContent['text'].isNotEmpty) {
+          final textContent = decryptedContent['text'];
+
+          // Try to parse as JSON to check for reply structure
+          try {
+            final decoded = jsonDecode(textContent);
+            if (decoded is Map && decoded.containsKey('text')) {
+              displayContent = decoded['text'] ?? '';
+
+              // Parse replyTo if present
+              if (decoded.containsKey('replyTo') &&
+                  decoded['replyTo'] != null) {
+                replyToMessage = ReplyToMessage.fromJson(decoded['replyTo']);
+                log('🔄 Group reply message parsed: replyTo MessageID=${replyToMessage.messageID}');
+              }
+            } else {
+              displayContent = textContent;
+            }
+          } catch (e) {
+            // Not JSON, use as plain text
+            displayContent = textContent;
+          }
+        } else if (isAttachment) {
+          displayContent = 'Attachment';
+        } else {
+          displayContent = groupMessage.content;
+        }
+      } catch (e) {
+        log('⚠️ Error parsing reply data: $e');
+        displayContent = decryptedContent['text'] ?? groupMessage.content;
+      }
+
+      log("📝 Group message display content: $displayContent");
+
+      // Update group message with decrypted content and attachment info
       final decryptedGroupMessage = GroupMessage(
         messageID: groupMessage.messageID,
         chatID: groupMessage.chatID,
         senderID: groupMessage.senderID,
         receiverID: groupMessage.receiverID,
         attachment: groupMessage.attachment,
-        uploadedUrls: groupMessage.uploadedUrls,
-        content: decryptedContent['text'] ?? groupMessage.content,
+        uploadedUrls: uploadedUrls,
+        content: displayContent, // Use display content here
         sentAt: groupMessage.sentAt,
         isDeleted: groupMessage.isDeleted,
         isPinned: groupMessage.isPinned,
@@ -1784,14 +2205,34 @@ class ChatNotifier extends StateNotifier<ChatState> {
         isSeenByReceiver: groupMessage.isSeenByReceiver,
         groupID: groupMessage.groupID,
         isSeenAll: groupMessage.isSeenAll,
-        author: groupMessage.author,
+        senderName: groupMessage.senderName,
+        seenBy: groupMessage.seenBy,
         iv: groupMessage.iv,
         encryptedAesKeyForSender: groupMessage.encryptedAesKeyForSender,
         groupReceivers: groupMessage.groupReceivers,
+        author: groupMessage.author,
+        // Add attachment metadata
+        hasAttachment: isAttachment,
+        attachmentType: attachmentType,
+        replyTo: replyToMessage, // 🎯 Add replyTo message
       );
+
+      log("decryptedGroupMessageGrpu${decryptedGroupMessage}");
 
       // Add to group messages state
       _addGroupMessageToState(decryptedGroupMessage);
+      // Update group chat list
+
+// When on live screen, message should be marked as read
+      if (state.isGrpLiveScreen) {
+        _updateGroupChatListWithNewMessage(decryptedGroupMessage, currentUserId,
+            originalMessage: groupMessage, unread: false);
+        markGroupAsRead(groupMessage.groupID);
+      } else {
+        // When not on live screen, mark as unread (will be filtered in the method)
+        _updateGroupChatListWithNewMessage(decryptedGroupMessage, currentUserId,
+            originalMessage: groupMessage, unread: true);
+      }
     } catch (e, stackTrace) {
       log('Error processing group message data: $e');
       log('Stack trace: $stackTrace');
@@ -1799,40 +2240,177 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
   }
 
+  void _updateGroupChatListWithNewMessage(
+      GroupMessage message, int currentUserId,
+      {GroupMessage? originalMessage, required bool unread}) {
+    if (!mounted) return;
+
+    try {
+      final existingGroupIndex =
+          state.groups.indexWhere((group) => group.groupID == message.groupID);
+
+      if (existingGroupIndex != -1) {
+        // Update existing group chat
+        final existingGroup = state.groups[existingGroupIndex];
+
+        // 🔒 DUPLICATE CHECK: If this message is already the last message, don't process again
+        if (existingGroup.messageID == message.messageID) {
+          log('⚠️ Skipping duplicate group message update: messageID=${message.messageID}');
+          return;
+        }
+
+        // Determine display message
+        String displayMessage;
+        bool hasReply = false;
+
+        if (message.replyTo != null) {
+          hasReply = true;
+          final repliedContent = message.replyTo!.content ?? 'Message';
+          displayMessage =
+              '↩️ Replying to: ${repliedContent.length > 30 ? repliedContent.substring(0, 30) + '...' : repliedContent}';
+        } else {
+          try {
+            final decoded = jsonDecode(message.content);
+            if (decoded is Map && decoded.containsKey('text')) {
+              displayMessage = decoded['text'] ?? '';
+              if (decoded.containsKey('replyTo') &&
+                  decoded['replyTo'] != null) {
+                hasReply = true;
+                final replyTo = decoded['replyTo'];
+                final repliedContent = replyTo['Content'] ?? 'Message';
+                displayMessage =
+                    '↩️ Replying to: ${repliedContent.length > 30 ? repliedContent.substring(0, 30) + '...' : repliedContent}';
+              }
+            } else {
+              displayMessage = message.content;
+            }
+          } catch (e) {
+            // Not JSON, use content as-is
+            if (message.content.isNotEmpty) {
+              displayMessage = message.content;
+            } else if (message.hasAttachment == true &&
+                message.attachmentType != null) {
+              displayMessage = '📎 ${message.attachmentType}';
+            } else {
+              displayMessage = 'Message';
+            }
+          }
+        }
+
+        // Truncate if too long (unless it's a reply message)
+        if (!hasReply && displayMessage.length > 50) {
+          displayMessage = displayMessage.substring(0, 50) + '...';
+        }
+
+        // Use original encrypted content for lastMessage if available, otherwise use decrypted content
+        final lastMessageContent = originalMessage?.content ?? message.content;
+
+        // Check if user is currently viewing this group (auto-seen logic)
+        final isCurrentlyViewingThisGroup =
+            state.currentGroupId == message.groupID;
+
+        // Determine if this message should be marked as unread
+        // Message should NOT be unread if:
+        // 1. Current user sent this message
+        // 2. User is currently viewing this group
+        final currentUserIsSender = message.senderID == currentUserId;
+        final shouldMarkAsUnread = unread;
+
+        // Calculate new unread count
+        int newUnreadCount;
+        if (shouldMarkAsUnread) {
+          newUnreadCount = existingGroup.unreadCount + 1;
+        } else {
+          // Keep existing unread count
+          newUnreadCount = 0;
+        }
+
+        // Determine if we should highlight (show as new message)
+        // Only highlight if message is unread AND user is not currently viewing
+        final shouldHighlight =
+            shouldMarkAsUnread && !isCurrentlyViewingThisGroup;
+
+        log('💡 Group Chat Update: groupId=${message.groupID}, '
+            'currentUserIsSender=$currentUserIsSender, '
+            'isCurrentlyViewing=$isCurrentlyViewingThisGroup, '
+            'shouldMarkAsUnread=$shouldMarkAsUnread, '
+            'shouldHighlight=$shouldHighlight, '
+            'newUnreadCount=$newUnreadCount');
+
+        // Create updated group
+        final updatedGroup = existingGroup.copyWith(
+          lastMessage: lastMessageContent,
+          lastMessageTime: message.sentAt,
+          lastMessageSender: message.author ?? 'User',
+          unreadCount: newUnreadCount,
+          isLastMessageNew: shouldHighlight,
+          messageID: message.messageID,
+          decryptedLastMessage: displayMessage,
+        );
+
+        // 🎯 Update in place and resort by lastMessageTime
+        final List<GroupChat> updatedChats = List<GroupChat>.from(state.groups);
+        updatedChats[existingGroupIndex] = updatedGroup;
+
+        // Sort by lastMessageTime (most recent first) to maintain consistent order
+        updatedChats.sort((a, b) {
+          final aTime = a.lastMessageTime;
+          final bTime = b.lastMessageTime;
+
+          if (aTime != null && bTime != null) {
+            return bTime.compareTo(aTime);
+          } else if (aTime != null) {
+            return -1; // a comes first
+          } else if (bTime != null) {
+            return 1; // b comes first
+          } else {
+            return 0; // maintain order
+          }
+        });
+
+        // Update state
+        if (mounted) {
+          state = state.copyWith(groups: updatedChats);
+        }
+      }
+    } catch (e) {
+      print('Error updating group chat list: $e');
+    }
+  }
+
+// Helper to move group chat to top
+  List<GroupChat> _moveGroupChatToTopList(List<GroupChat> chats, int groupID) {
+    final index = chats.indexWhere((chat) => chat.groupID == groupID);
+    if (index != -1 && index != 0) {
+      final chat = chats.removeAt(index);
+      chats.insert(0, chat);
+    }
+    return chats;
+  }
+
   void _handleMessageEdited(dynamic data) {
-    try {
-      // ... existing edit handling code ...
-    } catch (e) {
-      log('❌ Error handling message edit: $e');
-    }
+    try {} catch (e) {}
   }
-
-  void _handleMessageDeleted(dynamic data) {
-    try {
-      // ... existing delete handling code ...
-    } catch (e) {
-      log('❌ Error handling message delete: $e');
-    }
-  }
-
-  // MARK: - Active Users Polling (Based on React)
 
   void startActiveUsersPolling() {
     final userId = state.currentUserId;
-    if (userId == null) return;
-
+    if (userId == null || !mounted) return;
     // Stop existing timer
     stopActiveUsersPolling();
 
-    // Start polling every 5 seconds (same as React's setInterval 5000ms)
     _activeUsersTimer = Timer.periodic(Duration(seconds: 5), (_) {
-      _fetchActiveUsers(userId);
+      if (mounted) {
+        updateActiveUsersStatus();
+      } else {
+        // Stop polling if not mounted
+        stopActiveUsersPolling();
+      }
     });
 
-    // Fetch immediately
-    _fetchActiveUsers(userId);
-
-    log('🔄 Started active users polling for user: $userId');
+    // Fetch immediately if still mounted
+    if (mounted) {
+      updateActiveUsersStatus();
+    }
   }
 
   Future<void> sendMessage({
@@ -1845,15 +2423,14 @@ class ChatNotifier extends StateNotifier<ChatState> {
     int? groupId,
     int? chatId,
     required int currentUserId,
+    Map<String, dynamic>? replyTo, // 🎯 Add replyTo parameter
   }) async {
-    print("author$author");
     try {
       final bool isGroupChat = groupId != null;
       final combinedContent = content;
 
       // Check if we have content to send
       if (combinedContent.trim().isEmpty && (uploadUrl.isEmpty)) {
-        print('No content to send');
         return;
       }
 
@@ -1866,12 +2443,50 @@ class ChatNotifier extends StateNotifier<ChatState> {
         throw Exception('Missing sender keys');
       }
 
+      // 🎯 Create temporary message ID for optimistic update
+      final tempMessageId = DateTime.now().millisecondsSinceEpoch;
+
+      // 🎯 Add message optimistically to local state
+      // if (!isGroupChat && receiverId != null) {
+      //   final optimisticMessage = Message(
+      //     messageID: tempMessageId,
+      //     senderID: currentUserId,
+      //     receiverID: receiverId,
+      //     content: combinedContent,
+      //     attachment: '',
+      //     uploadedUrls: uploadUrl.map((e) => e.toString()).toList(),
+      //     sentAt: DateTime.now(),
+      //     isDeleted: false,
+      //     isPinned: false,
+      //     isSeenBySender: false,
+      //     isSeenByReceiver: false,
+      //     chatID: chatId,
+      //     type: type,
+      //     isGroup: false,
+      //     isSending: true, // Mark as sending
+      //     error: null,
+      //   );
+      //
+      //   _addMessageToState(optimisticMessage, prepend: false);
+      //   log('✅ Added optimistic message to state: $tempMessageId');
+      // }
+
+      // 🎯 Prepare content payload: either a string or an object containing text + replyTo
+      dynamic contentPayload = combinedContent;
+      if (replyTo != null) {
+        contentPayload = {
+          "text": combinedContent,
+          "replyTo": replyTo,
+        };
+      }
+
       Map<String, dynamic> messageData = {
         "author": author,
         if (!isGroupChat) "receiverID": receiverId,
         "groupID": isGroupChat ? groupId : '',
         "SenderID": currentUserId,
-        "Content": combinedContent,
+        "Content":
+            contentPayload, // Use contentPayload instead of combinedContent
         "SentAt": DateTime.now().toIso8601String(),
         "IsDeleted": false,
         "IsPinned": false,
@@ -1879,15 +2494,13 @@ class ChatNotifier extends StateNotifier<ChatState> {
         "uploadedUrls": uploadUrl,
         "error": "",
         if (!isGroupChat && chatId != null) "chatID": chatId,
+        "tempMessageId": tempMessageId, // Include temp ID for matching
       };
-
-      print("Initial messageData: $messageData");
 
       // Handle encryption based on message type
       if (!isGroupChat) {
         var receiverKey =
             await chatKeysState.receiverKeys[receiverId.toString()]?.publicKey;
-        print("receiverKey$receiverKey");
         if (receiverKey == null) {
           await ref
               .read(chatKeysProvider.notifier)
@@ -1902,8 +2515,13 @@ class ChatNotifier extends StateNotifier<ChatState> {
           throw Exception('Missing receiver public key');
         }
 
+        // 🎯 Encrypt the entire contentPayload (which may contain text + replyTo)
+        final contentToEncrypt = contentPayload is Map
+            ? jsonEncode(contentPayload)
+            : combinedContent;
+
         final encrypted = await EncryptServices.encryptMessage(
-          content: combinedContent,
+          content: contentToEncrypt,
           publicKeyRef: senderPublicKey,
           receiverPubKeyRef: receiverKey,
           senderId: currentUserId,
@@ -1919,14 +2537,15 @@ class ChatNotifier extends StateNotifier<ChatState> {
       } else {
         // Group Chat
         final groupKeys = await _getGroupPublicKeys(groupId);
-        if (groupKeys.isEmpty) {
-          print('Warning: No other group members found with keys');
-        }
+        if (groupKeys.isEmpty) {}
 
-        print("XgroupKeys${groupKeys.first.userId}");
+        // 🎯 Encrypt the entire contentPayload for group
+        final contentToEncrypt = contentPayload is Map
+            ? jsonEncode(contentPayload)
+            : combinedContent;
 
         final encrypted = await EncryptServices.encryptMessageGroup(
-          content: combinedContent,
+          content: contentToEncrypt,
           publicKeyRef: senderPublicKey,
           groupReceivers: groupKeys,
           senderId: currentUserId,
@@ -1959,19 +2578,118 @@ class ChatNotifier extends StateNotifier<ChatState> {
                 receiver['encryptedAesKey'] ?? receiver['encryptedKey'] ?? '',
           };
         }).toList();
-
-        print("encrypted.groupReceivers${encrypted.groupReceivers}");
       }
 
       log("Full Message Data: $messageData");
-      // Emit with both event names for compatibility
-      socket.emit('send_message', messageData);
+
+      // 🎯 Check socket connection before emitting
+      if (!_socketService.isConnected) {
+        log('❌ Socket not connected, attempting to reconnect...');
+        _socketService.connect();
+
+        // Wait a bit for connection
+        await Future.delayed(Duration(milliseconds: 500));
+
+        if (!_socketService.isConnected) {
+          throw Exception(
+              'Socket not connected. Please check your internet connection.');
+        }
+      }
+
+      // 🎯 Emit message with error handling
+      try {
+        log('📤 Emitting message to socket: isGroup=$isGroupChat, receiverId=$receiverId, groupId=$groupId');
+        socket.emit('send_message', messageData);
+        log('✅ Message emitted to socket successfully');
+
+        // 🎯 Update chat list immediately with sent message
+        if (!isGroupChat && receiverId != null) {
+          final sentMessage = Message(
+            messageID: tempMessageId,
+            senderID: currentUserId,
+            receiverID: receiverId,
+            content: combinedContent,
+            attachment: '',
+            uploadedUrls: uploadUrl.map((e) => e.toString()).toList(),
+            sentAt: DateTime.now(),
+            isDeleted: false,
+            isPinned: false,
+            isSeenBySender: true,
+            isSeenByReceiver: false,
+            chatID: chatId,
+            type: type,
+            isGroup: false,
+            isSending: false,
+            error: null,
+            replyTo: replyTo != null
+                ? ReplyToMessage.fromJson(Map<String, dynamic>.from(replyTo))
+                : null,
+          );
+
+          // 🎯 Add message to messages list so it shows in chat screen
+          // _addMessageToState(sentMessage, prepend: false);
+          log('✅ Message added to messages list');
+
+          // Update chat list instantly
+          _updateChatListWithNewMessage(sentMessage, isUnread: false);
+          log('✅ Chat list updated instantly with sent message');
+        }
+      } catch (e) {
+        log('❌ Failed to emit message: $e');
+
+        // 🎯 Mark the optimistic message as failed
+        if (!isGroupChat && receiverId != null) {
+          final failedMessage = state.messages.firstWhere(
+            (msg) => msg.messageID == tempMessageId,
+            orElse: () => Message(
+              messageID: tempMessageId,
+              senderID: currentUserId,
+              receiverID: receiverId,
+              content: combinedContent,
+              attachment: '',
+              uploadedUrls: [],
+              sentAt: DateTime.now(),
+              isDeleted: false,
+              isPinned: false,
+              isSeenBySender: false,
+              isSeenByReceiver: false,
+              chatID: chatId,
+              type: type,
+              isGroup: false,
+              isSending: false,
+              error: 'Failed to send',
+            ),
+          );
+
+          final updatedMessage = failedMessage.copyWith(
+            isSending: false,
+            error: 'Failed to send',
+          );
+
+          // Update the message in state
+          final updatedMessages = state.messages.map((msg) {
+            if (msg.messageID == tempMessageId) {
+              return updatedMessage;
+            }
+            return msg;
+          }).toList();
+
+          if (mounted) {
+            state = state.copyWith(messages: updatedMessages);
+          }
+        }
+
+        rethrow;
+      }
+
       uploadUrl.clear();
-    } catch (e) {}
+    } catch (e) {
+      log('❌ Error in sendMessage: $e');
+      rethrow;
+    }
   }
 
   Future<List<GroupPublicKey>> _getGroupPublicKeys(int groupId) async {
-    print("groupId: $groupId");
     try {
       // Ensure members are loaded
       if (state.groupMembers.isEmpty) {
@@ -1986,12 +2704,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         final memberId = member.userID;
 
         // Ensure memberId is int
-        final memberIdInt =
-            memberId is int ? memberId : int.tryParse(memberId.toString());
-        if (memberIdInt == null) {
-          print("⚠️ Invalid member ID: $memberId");
-          continue;
-        }
+        final memberIdInt = memberId;
 
         // Convert to string for map lookup (since map keys are strings)
         final memberIdStr = memberIdInt.toString();
@@ -2101,14 +2814,20 @@ class ChatNotifier extends StateNotifier<ChatState> {
   }
 
   void clearGroupMessages() {
+    if (!mounted) return;
+
     state = state.copyWith(groupMessages: []);
   }
 
   void clearGroupMembers() {
+    if (!mounted) return;
+
     state = state.copyWith(groupMembers: []);
   }
 
   void clearGroupData() {
+    if (!mounted) return;
+
     state = state.copyWith(
       groupMessages: [],
       groupMembers: [],
@@ -2116,10 +2835,147 @@ class ChatNotifier extends StateNotifier<ChatState> {
     );
   }
 
-  Future<void> _fetchActiveUsers(int userId) async {
-    try {
-      log('Fetching active users...');
+  /// Set the current group ID when user opens a group chat
+  void setCurrentGroupId(int? groupId) {
+    if (!mounted) return;
 
+    log('📱 Setting current group ID to: $groupId');
+    state = state.copyWith(currentGroupId: groupId);
+  }
+
+  /// Debug method to check group highlighting state
+  void debugGroupState(int groupId) {
+    final group = state.groups.firstWhere(
+      (g) => g.groupID == groupId,
+      orElse: () => throw Exception('Group $groupId not found'),
+    );
+
+    print('🔍 DEBUG Group $groupId state:');
+    print('  - isLastMessageNew: ${group.isLastMessageNew}');
+    print('  - unreadCount: ${group.unreadCount}');
+    print('  - lastMessage: ${group.lastMessage}');
+    print('  - decryptedLastMessage: ${group.decryptedLastMessage}');
+  }
+
+  /// Mark group messages as seen when user opens the group chat
+  void markGroupAsRead(int groupId) {
+    try {
+      final currentUserId = state.currentUserId;
+      if (currentUserId == null) {
+        print('⚠️ Cannot mark group as read - currentUserId is null');
+        return;
+      }
+
+      final groupIndex = state.groups.indexWhere((g) => g.groupID == groupId);
+      if (groupIndex == -1) {
+        print('⚠️ Group $groupId not found in groups list');
+        return;
+      }
+
+      final group = state.groups[groupIndex];
+      print('📖 BEFORE marking group $groupId as read:');
+      print('  - isLastMessageNew: ${group.isLastMessageNew}');
+      print('  - unreadCount: ${group.unreadCount}');
+      print('  - lastMessage: ${group.lastMessage}');
+
+      // Always update the group to ensure unhighlighting
+      final updatedGroup = group.copyWith(
+        isLastMessageNew: false, // Force unhighlight
+        unreadCount: 0, // Reset unread count
+      );
+
+      final updatedGroups = List<GroupChat>.from(state.groups);
+      updatedGroups[groupIndex] = updatedGroup;
+
+      // Force state update
+      state = state.copyWith(groups: updatedGroups);
+
+      print('📖 AFTER marking group $groupId as read:');
+      print('  - isLastMessageNew: ${updatedGroup.isLastMessageNew}');
+      print('  - unreadCount: ${updatedGroup.unreadCount}');
+      print('  - State updated successfully');
+
+      // Also mark all unread messages in this group as seen by current user
+      _markAllGroupMessagesAsSeen(groupId, currentUserId);
+    } catch (e, stackTrace) {
+      print('Stack trace: $stackTrace');
+    }
+  }
+
+  /// Mark all unread messages in a group as seen by the current user
+  void _markAllGroupMessagesAsSeen(int groupId, int userId) {
+    try {
+      final updatedMessages = List<GroupMessage>.from(state.groupMessages);
+      bool hasUpdates = false;
+
+      for (int i = 0; i < updatedMessages.length; i++) {
+        final message = updatedMessages[i];
+
+        // Only process messages from this group that are not sent by current user
+        if (message.groupID == groupId && message.senderID != userId) {
+          // Check if current user has already seen this message
+          final alreadySeen = message.seenBy?.any((seenUser) {
+                if (seenUser is Map) {
+                  final seenUserId = seenUser['userId'] ??
+                      seenUser['userID'] ??
+                      seenUser['id'];
+                  return seenUserId?.toString() == userId.toString();
+                } else if (seenUser is int) {
+                  return seenUser == userId;
+                } else if (seenUser is String) {
+                  return seenUser == userId.toString();
+                }
+                return false;
+              }) ??
+              false;
+
+          if (!alreadySeen) {
+            // Add current user to seenBy list
+            List<dynamic> updatedSeenBy = List.from(message.seenBy ?? []);
+            updatedSeenBy.add({
+              'userId': userId,
+              'seenAt': DateTime.now().toIso8601String(),
+            });
+
+            // Check if all group members have now seen the message
+            final totalMembers = state.groupMembers.length;
+            final seenCount = updatedSeenBy.length;
+            final isSeenByAll = seenCount >= totalMembers;
+
+            updatedMessages[i] = message.copyWith(
+              seenBy: updatedSeenBy,
+              isSeenAll: isSeenByAll ? 1 : 0,
+              isNewMessage: false, // Unhighlight when seen
+            );
+
+            hasUpdates = true;
+
+            // Emit socket event for each message
+            socket.emit('groupMessageSeen', {
+              'groupId': groupId,
+              'messageId': message.messageID,
+              'userId': userId,
+              'seenAt': DateTime.now().toIso8601String(),
+            });
+          }
+        }
+      }
+
+      if (hasUpdates) {
+        state = state.copyWith(groupMessages: updatedMessages);
+        log('✅ Marked all unread messages in group $groupId as seen by user $userId');
+      }
+    } catch (e) {
+      log('❌ Error marking all group messages as seen: $e');
+    }
+  }
+
+  /// Safely update active users status - call this manually when needed
+  Future<void> updateActiveUsersStatus() async {
+    final userId = state.currentUserId;
+    if (userId == null) return;
+
+    try {
       final response = await ApiService().post(
         '/chat/users/active',
         {
@@ -2128,9 +2984,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         },
       );
 
-      if (response.data == null) {
-        throw Exception('No response data received');
-      }
+      if (response.data == null) return;
 
       // Handle encrypted response
       dynamic result = response.data;
@@ -2141,46 +2995,121 @@ class ChatNotifier extends StateNotifier<ChatState> {
         result = ApiService().decryptData(encryptedData, iv);
       }
 
-      // Parse active users and update contacts (similar to React)
+      // Parse active users
       List<dynamic> usersData;
       if (result is List) {
         usersData = result;
       } else if (result is Map) {
-        usersData = result['response'] ?? result['users'] ?? result['data'] ?? [];
+        usersData =
+            result['response'] ?? result['users'] ?? result['data'] ?? [];
       } else {
         usersData = [];
       }
 
-      // Update contacts with active status
-      final activeUserIds = usersData.map((id) => id.toString()).toList();
-      print("activeUserIds$activeUserIds");
-      final updatedChats = List<ChatUser>.from(state.chats);
-      bool updated = false;
+      // Extract active user IDs
+      final activeUserIds = Set.from(usersData.map((id) => id).toList());
 
-      for (int i = 0; i < updatedChats.length; i++) {
-        final contact = updatedChats[i];
-        final isActive = activeUserIds.contains(contact.userID.toString());
-
+      // Create updated chats list only if there are changes
+      bool hasChanges = false;
+      final updatedChats = state.chats.map((contact) {
+        final isActive = activeUserIds.contains(contact.userID);
         if (contact.isActive != isActive) {
-          updatedChats[i] = contact.copyWith(isActive: isActive);
-          updated = true;
+          hasChanges = true;
+          return contact.copyWith(isActive: isActive);
         }
-      }
+        return contact;
+      }).toList();
 
-      if (updated) {
+      // Only update state if there are actual changes
+      if (hasChanges) {
         state = state.copyWith(chats: updatedChats);
+        log('✅ Active users status updated: ${activeUserIds.length} users online, ${updatedChats.where((c) => c.isActive).length} contacts active');
+      } else {
+        log('ℹ️ No active status changes detected');
       }
-
-      log('✅ Active users updated: ${usersData.length} users online');
     } catch (e) {
-      log('❌ Error fetching active users: $e');
+      log('❌ Error updating active users status: $e');
+      // Don't update state on error to avoid lifecycle issues
     }
   }
 
   void stopActiveUsersPolling() {
     _activeUsersTimer?.cancel();
     _activeUsersTimer = null;
-    log('🛑 Stopped active users polling');
+  }
+
+  Future<void> loadAllChatUsers() async {
+    state = state.copyWith(chatListLoading: true, error: null);
+    try {
+      await _initializeChatKeysIfNeeded();
+      final response = await ApiService().get('/chat/messages/all', {});
+
+      if (response.data == null) {
+        throw Exception('No response data received');
+      }
+
+      final encryptedData = response.data['encryptedData'];
+      final iv = response.data['iv'];
+
+      if (encryptedData == null || iv == null) {
+        throw Exception('Missing encrypted data or IV');
+      }
+
+      final res = ApiService().decryptData(encryptedData, iv);
+
+      if (res != null) {
+        List<dynamic> usersData;
+        if (res is Map && res.containsKey('data')) {
+          usersData = res['data'] as List;
+        } else if (res is List) {
+          usersData = res;
+        } else {
+          throw Exception('Unexpected response format: ${res.runtimeType}');
+        }
+
+        final users =
+            usersData.map((userData) => ChatUser.fromJson(userData)).toList();
+
+        // Log unread counts for debugging
+        for (final user in users) {
+          if (user.unreadMessageCount != null && user.unreadMessageCount! > 0) {
+            log('📊 Loaded chat with unread count: ${user.firstName} - Count: ${user.unreadMessageCount}');
+          }
+        }
+
+        // Decrypt last messages for all chats
+        await _decryptChatLastMessages(users);
+
+        // Sort users: Most recent message first
+        users.sort((a, b) {
+          final aTime = a.lastMessageTime;
+          final bTime = b.lastMessageTime;
+
+          if (aTime != null && bTime != null) {
+            return bTime.compareTo(aTime);
+          } else if (aTime != null) {
+            return -1; // a comes first
+          } else if (bTime != null) {
+            return 1; // b comes first
+          } else {
+            return 0; // maintain order
+          }
+        });
+
+        state =
+            state.copyWith(chats: users, chatListLoading: false, error: null);
+
+        // Temporarily disable active users polling to prevent lifecycle issues
+        startActiveUsersPolling();
+      } else {
+        throw Exception('Failed to decrypt response data');
+      }
+    } catch (error) {
+      log('Error loading chats: $error');
+      state = state.copyWith(
+          chatListLoading: false,
+          error: 'Failed to load chats: ${error.toString()}');
+    }
   }
 
   // MARK: - Helper Methods
@@ -2188,6 +3117,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
   Future<void> loadSingleChatUsers() async {
     state = state.copyWith(chatListLoading: true, error: null);
     try {
+      await _initializeChatKeysIfNeeded();
       final response = await ApiService().get('/chat/users/list', {});
 
       if (response.data == null) {
@@ -2215,10 +3145,37 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
         final users =
             usersData.map((userData) => ChatUser.fromJson(userData)).toList();
+
+        // Log unread counts for debugging
+        for (final user in users) {
+          if (user.unreadMessageCount != null && user.unreadMessageCount! > 0) {
+            log('📊 Loaded chat with unread count: ${user.firstName} - Count: ${user.unreadMessageCount}');
+          }
+        }
+
+        // Decrypt last messages for all chats
+        await _decryptChatLastMessages(users);
+
+        // Sort users: Most recent message first
+        users.sort((a, b) {
+          final aTime = a.lastMessageTime;
+          final bTime = b.lastMessageTime;
+
+          if (aTime != null && bTime != null) {
+            return bTime.compareTo(aTime);
+          } else if (aTime != null) {
+            return -1; // a comes first
+          } else if (bTime != null) {
+            return 1; // b comes first
+          } else {
+            return 0; // maintain order
+          }
+        });
+
         state =
             state.copyWith(chats: users, chatListLoading: false, error: null);
 
-        // Start active users polling after loading chats
+        // Temporarily disable active users polling to prevent lifecycle issues
         startActiveUsersPolling();
       } else {
         throw Exception('Failed to decrypt response data');
@@ -2231,9 +3188,137 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
   }
 
+  Future<void> _decryptChatLastMessages(List<ChatUser> chats) async {
+    try {
+      final chatKeysState = ref.read(chatKeysProvider);
+      final senderPrivateKey = chatKeysState.senderKeys?.privateKey;
+      final currentUserId = state.currentUserId;
+
+      if (senderPrivateKey == null || currentUserId == null) {
+        return;
+      }
+      // Process each chat in parallel for better performance
+      await Future.wait(chats.map((chat) async {
+        if (chat.lastMessage == null || chat.lastMessage!.isEmpty) {
+          return;
+        }
+
+        try {
+          final String lastMessage = chat.lastMessage!;
+          // Determine which encrypted key to use based on sender ID
+          final isCurrentUserSender = chat.senderID == currentUserId;
+          final encryptedAesKey = isCurrentUserSender
+              ? chat.encryptedAesKeyForSender
+              : chat.encryptedAesKeyForReceiver;
+
+          if (encryptedAesKey == null || encryptedAesKey.isEmpty) {
+            return;
+          }
+
+          if (chat.iv == null || chat.iv!.isEmpty) {
+            chat.decryptedLastMessage = lastMessage;
+            return;
+          }
+          // Safe substring for logging
+          final String messagePreview = lastMessage.length > 20
+              ? '${lastMessage.substring(0, 20)}...'
+              : lastMessage;
+
+          final decryptedMessage = await EncryptServices.decryptLastMessage(
+            encryptedMessageBase64: lastMessage,
+            encryptedAesKeyBase64: encryptedAesKey,
+            ivBase64: chat.iv!,
+            privateKeyPem: senderPrivateKey,
+          );
+          if (decryptedMessage != null && decryptedMessage.isNotEmpty) {
+            // 🎯 Parse reply structure from decrypted message
+            String displayMessage = decryptedMessage;
+            try {
+              final decoded = jsonDecode(decryptedMessage);
+              if (decoded is Map && decoded.containsKey('text')) {
+                displayMessage = decoded['text'] ?? '';
+                // Check if it's a reply message
+                if (decoded.containsKey('replyTo') &&
+                    decoded['replyTo'] != null) {
+                  final replyTo = decoded['replyTo'];
+                  final repliedContent = replyTo['Content'] ?? 'Message';
+                  displayMessage =
+                      '↩️ Replying to: ${repliedContent.length > 30 ? repliedContent.substring(0, 30) + '...' : repliedContent}';
+                }
+              }
+            } catch (e) {
+              // Not JSON, use decrypted message as-is
+              displayMessage = decryptedMessage;
+            }
+
+            chat.decryptedLastMessage = displayMessage;
+          } else {
+            chat.decryptedLastMessage = 'Attachment';
+          }
+        } catch (e) {
+          print('Error decrypting message for chat ${chat.chatID}: $e');
+        }
+      }));
+    } catch (e) {
+      print('Stack trace: ${e.toString()}');
+    }
+  }
+
+  Future<void> _initializeChatKeysIfNeeded() async {
+    try {
+      // 1. Get current user
+      final userInfo = await StorageServices.read('userInfo');
+      if (userInfo == null) return;
+
+      final currentUser = UserModel.fromJson(userInfo);
+      final currentUserId = currentUser.userID.toString();
+
+      // 2. Get stored user ID for keys
+      final storedUserId = await StorageServices.read('chat_keys_user_id');
+
+      if (storedUserId != currentUserId) {
+        await _reinitializeKeysForUser(currentUserId);
+      } else {
+        // 4. Check if keys exist and are valid
+        final chatKeysState = ref.read(chatKeysProvider);
+
+        if (chatKeysState.senderKeys == null || !chatKeysState.isInitialized) {
+          await _reinitializeKeysForUser(currentUserId);
+        } else {
+          print('✅ Using valid keys for user: $currentUserId');
+        }
+      }
+    } catch (e) {
+      print('⚠️ Chat keys check failed: $e');
+      // Continue without throwing
+    }
+  }
+
+  Future<void> _reinitializeKeysForUser(String userId) async {
+    try {
+      final chatKeysNotifier = ref.read(chatKeysProvider.notifier);
+      try {
+        await chatKeysNotifier.clearAllKeys();
+      } catch (e) {
+        print('Note: Could not clear keys: $e');
+      }
+
+      await chatKeysNotifier.ensureInitialized();
+
+      // Verify
+      final updatedState = ref.read(chatKeysProvider);
+      if (updatedState.senderKeys != null) {
+        await StorageServices.write('chat_keys_user_id', userId);
+      } else {}
+    } catch (e) {
+      await StorageServices.delete('chat_keys_user_id');
+    }
+  }
+
   Future<void> loadGroups() async {
     state = state.copyWith(grpListLoading: true, error: null);
     try {
+      await _initializeChatKeysIfNeeded();
       final response = await ApiService().get('/chat/groups/list', {});
 
       if (response.statusCode == 404) {
@@ -2252,50 +3337,75 @@ class ChatNotifier extends StateNotifier<ChatState> {
       final encryptedData = response.data['encryptedData'];
       final iv = response.data['iv'];
 
+      List<dynamic> groupListRaw;
+
       if (encryptedData == null || iv == null) {
         if (response.data.containsKey('groupList')) {
-          final groupListRaw = response.data['groupList'] as List;
-          final groups = await Future.wait(
-              groupListRaw.map((g) => _processGroupData(g)).toList());
-          state = state.copyWith(
-            groups: groups,
-            grpListLoading: false,
-            error: null,
-          );
-          return;
+          groupListRaw = response.data['groupList'] as List;
+        } else {
+          throw Exception('Missing encrypted data or IV');
         }
-        throw Exception('Missing encrypted data or IV');
-      }
+      } else {
+        final decrypted =
+            ApiService().decryptData(encryptedData as String, iv as String);
 
-      final decrypted =
-          ApiService().decryptData(encryptedData as String, iv as String);
-
-      if (decrypted is Map<String, dynamic>) {
-        if (decrypted.containsKey('groupList')) {
-          final groupListRaw = decrypted['groupList'] as List;
-          final groups = await Future.wait(
-              groupListRaw.map((g) => _processGroupData(g)).toList());
-          state = state.copyWith(
-            groups: groups,
-            grpListLoading: false,
-            error: null,
-          );
+        if (decrypted is Map<String, dynamic>) {
+          if (decrypted.containsKey('groupList')) {
+            groupListRaw = decrypted['groupList'] as List;
+          } else {
+            throw Exception(
+                'Unexpected group response format: Map without groupList');
+          }
+        } else if (decrypted is List) {
+          groupListRaw = decrypted;
         } else {
           throw Exception(
-              'Unexpected group response format: Map without groupList');
+              'Unexpected group response format: ${decrypted.runtimeType}');
         }
-      } else if (decrypted is List) {
-        final groups = await Future.wait(
-            decrypted.map((g) => _processGroupData(g)).toList());
-        state = state.copyWith(
-          groups: groups,
-          grpListLoading: false,
-          error: null,
-        );
-      } else {
-        throw Exception(
-            'Unexpected group response format: ${decrypted.runtimeType}');
       }
+
+      final chatKeysState = ref.read(chatKeysProvider);
+      final senderPrivateKey = chatKeysState.senderKeys?.privateKey;
+      final currentUserId = state.currentUserId;
+
+      final groups = await Future.wait(
+        groupListRaw.map((g) async {
+          final processedData = await _processGroupData(
+            g as Map<String, dynamic>,
+            currentUserId: currentUserId!,
+            privateKeyRef: senderPrivateKey,
+          );
+          return GroupChat.fromJson(processedData);
+        }).toList(),
+      );
+
+      groups.sort((a, b) {
+        // Determine effective time for Group A
+        DateTime aTime = a.createdAt;
+        if (a.lastMessage != null && a.lastMessage!.isNotEmpty) {
+          // Only use lastMessageTime if there is actually a last message
+          // otherwise fall back to createdAt (because model defaults lastMessageTime to now())
+          if (a.lastMessageTime.isAfter(a.createdAt)) {
+            aTime = a.lastMessageTime;
+          }
+        }
+
+        // Determine effective time for Group B
+        DateTime bTime = b.createdAt;
+        if (b.lastMessage != null && b.lastMessage!.isNotEmpty) {
+          if (b.lastMessageTime.isAfter(b.createdAt)) {
+            bTime = b.lastMessageTime;
+          }
+        }
+
+        return bTime.compareTo(aTime);
+      });
+
+      state = state.copyWith(
+        groups: groups,
+        grpListLoading: false,
+        error: null,
+      );
     } catch (error) {
       log('Error loading groups: $error');
       state = state.copyWith(
@@ -2305,9 +3415,315 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
   }
 
-  Future<GroupChat> _processGroupData(Map<String, dynamic> groupData) async {
-    // ... existing group data processing ...
-    return GroupChat.fromJson(groupData);
+  Future<Map<String, dynamic>> _processGroupData(
+    Map<String, dynamic> groupData, {
+    required int currentUserId,
+    required dynamic privateKeyRef,
+  }) async {
+    try {
+      print(
+          '🔍 Processing group ${groupData['GroupID']} for user $currentUserId');
+
+      // Extract necessary fields for decryption - use safe casting and check alternate keys
+      final dynamic lastMessageRaw = groupData['lastMessage'];
+      final String? lastMessage = lastMessageRaw?.toString();
+
+      final dynamic ivRaw =
+          groupData['iv'] ?? groupData['IV'] ?? groupData['ivBase64'];
+      final String? iv = ivRaw?.toString();
+
+      final dynamic encryptedAesKeyForSenderRaw =
+          groupData['encryptedAesKeyForSender'] ??
+              groupData['encryptedAesKey'] ??
+              groupData['aesKey'] ??
+              groupData['EncryptedAesKey'];
+      final String? encryptedAesKeyForSender =
+          encryptedAesKeyForSenderRaw?.toString();
+
+      final dynamic groupReceiversKeysRaw = groupData['groupReceiversKeys'] ??
+          groupData['groupReceivers'] ??
+          groupData['GroupReceiversKeys'] ??
+          groupData['group_receivers'];
+
+      print(
+          '🔍 Group data: lastMessage=${lastMessage?.substring(0, 20)}..., iv=$iv');
+      print(
+          '🔍 Has encryptedAesKeyForSender: ${encryptedAesKeyForSender != null}');
+      print('🔍 Has groupReceiversKeys: ${groupReceiversKeysRaw != null}');
+
+      // Decrypt lastMessage if it exists and is encrypted
+      String? decryptedLastMessage = lastMessage;
+
+      // Only attempt decryption if we have all required encryption fields
+      final bool hasEncryptionData = iv != null &&
+          iv.isNotEmpty &&
+          (encryptedAesKeyForSender != null || (groupReceiversKeysRaw != null));
+
+      // Additional sanity check: ensure the lastMessage looks like Base64 when we expect encryption
+      final bool looksLikeBase64 = lastMessage != null &&
+          RegExp(r'^[A-Za-z0-9+/]+=*$').hasMatch(lastMessage);
+
+      if (lastMessage != null &&
+          lastMessage.isNotEmpty &&
+          hasEncryptionData &&
+          looksLikeBase64) {
+        try {
+          // Get sender ID safely to check if current user is the sender
+          final dynamic lastMessageSenderRaw =
+              groupData['lastMessageSenderID'] ??
+                  groupData['senderID'] ??
+                  groupData['CreatedBy'];
+          final int lastMessageSenderId = lastMessageSenderRaw != null
+              ? int.tryParse(lastMessageSenderRaw.toString()) ?? 0
+              : 0;
+
+          String? encryptedAesKeyToUse;
+
+          print(
+              '🔍 Looking for AES key for user $currentUserId, lastMessageSenderId: $lastMessageSenderId');
+
+          // if (lastMessageSenderId == currentUserId) {
+          //   encryptedAesKeyToUse = encryptedAesKeyForSender;
+          //   print('✅ Using sender key (current user is sender)');
+          // }
+          if (groupReceiversKeysRaw != null) {
+            try {
+              dynamic decoded;
+              if (groupReceiversKeysRaw is String) {
+                decoded = json.decode(groupReceiversKeysRaw);
+              } else {
+                decoded = groupReceiversKeysRaw;
+              }
+
+              if (decoded is List) {
+                final List<dynamic> receiversKeys = List<dynamic>.from(decoded);
+                print('🔍 Searching in ${receiversKeys.length} receiver keys');
+
+                // Find the encrypted key for the current user
+                for (final keyObj in receiversKeys) {
+                  if (keyObj is Map<String, dynamic> || keyObj is Map) {
+                    final dynamic receiverIdRaw = keyObj['receiverId'];
+                    final int receiverId = receiverIdRaw != null
+                        ? int.tryParse(receiverIdRaw.toString()) ?? 0
+                        : 0;
+
+                    print('🔍 Checking receiver ID: $receiverId');
+
+                    if (receiverId == currentUserId) {
+                      final dynamic encryptedKeyRaw = keyObj['encryptedAesKey'];
+                      encryptedAesKeyToUse = encryptedKeyRaw?.toString();
+
+                      print("encryptedAesKeyToUse$encryptedAesKeyToUse");
+
+                      if (encryptedAesKeyToUse != null) {
+                        print(
+                            '✅ Found encrypted AES key for receiver $currentUserId in group receivers list');
+                        break;
+                      }
+                    }
+                  }
+                }
+
+                if (encryptedAesKeyToUse == null) {
+                  print(
+                      '⚠️ No AES key found for current user $currentUserId in group receivers');
+                  print(
+                      'Available receiver IDs: ${receiversKeys.map((k) => k['receiverId']).toList()}');
+                }
+              }
+            } catch (e) {
+              print('❌ Error parsing group receivers: $e');
+            }
+          }
+
+          if (encryptedAesKeyToUse == null &&
+              lastMessageSenderId != currentUserId) {
+            // Check if there's a specific key for receiver in the root (sometimes happens in some APIs)
+            encryptedAesKeyToUse =
+                groupData['encryptedAesKeyForReceiver']?.toString() ??
+                    groupData['encryptedAesKey']?.toString();
+            if (encryptedAesKeyToUse != null) {
+              print('✅ Using fallback receiver key from root');
+            }
+          }
+
+          // If we still don't have a key, skip decryption
+          if (encryptedAesKeyToUse == null) {
+            print(
+                '⚠️ No suitable AES key found for user $currentUserId, skipping decryption');
+            // Don't attempt decryption, just return the original message or 'Attachment' if it looks like encrypted data
+            if (_isAttachmentPath(lastMessage ?? '') ||
+                _looksLikeEncryptedData(lastMessage ?? '')) {
+              decryptedLastMessage = 'Attachment';
+            } else {
+              decryptedLastMessage =
+                  lastMessage; // Keep original if it doesn't look encrypted
+            }
+          } else {
+            // Clean Base64 strings before decryption
+            final cleanIv = EncryptServices.cleanBase64String(iv!);
+            final cleanMessage =
+                EncryptServices.cleanBase64String(lastMessage!);
+            final cleanKey =
+                EncryptServices.cleanBase64String(encryptedAesKeyToUse);
+
+            // If we have an encrypted AES key, try to decrypt the message
+            if (cleanKey.isNotEmpty && cleanIv.isNotEmpty) {
+              final result = await EncryptServices.decryptLastMessage(
+                encryptedMessageBase64: cleanMessage,
+                encryptedAesKeyBase64: cleanKey,
+                ivBase64: cleanIv,
+                privateKeyPem: privateKeyRef?.toString() ?? '',
+              );
+
+              if (result != null && result.isNotEmpty) {
+                decryptedLastMessage = result;
+
+                // 🎯 Parse reply data from decrypted content
+                try {
+                  final decoded = jsonDecode(decryptedLastMessage!);
+                  if (decoded is Map && decoded.containsKey('text')) {
+                    String text = decoded['text'] ?? '';
+                    if (decoded.containsKey('replyTo') &&
+                        decoded['replyTo'] != null) {
+                      final replyTo = decoded['replyTo'];
+                      final content = replyTo['Content'] ?? 'Message';
+                      decryptedLastMessage =
+                          '↩️ Replying to: ${content.length > 30 ? content.substring(0, 30) + '...' : content}';
+                    } else {
+                      decryptedLastMessage = text;
+                    }
+                  }
+                } catch (parseError) {
+                  // Not JSON, keep as is
+                }
+
+                print(
+                    '✅ Successfully decrypted last message for group ${groupData['GroupID']}: $decryptedLastMessage');
+              } else {
+                print(
+                    '❌ Failed to decrypt last message for group ${groupData['GroupID']}');
+                // Fallback: if it looks like encrypted data, show 'Attachment', otherwise keep original
+                if (_looksLikeEncryptedData(lastMessage ?? '')) {
+                  decryptedLastMessage = 'Attachment';
+                } else {
+                  decryptedLastMessage =
+                      lastMessage; // Keep original if it doesn't look encrypted
+                }
+              }
+            } else {
+              print('⚠️ Invalid encryption data, skipping decryption');
+              if (_looksLikeEncryptedData(lastMessage ?? '')) {
+                decryptedLastMessage = 'Attachment';
+              } else {
+                decryptedLastMessage = lastMessage;
+              }
+            }
+          }
+        } catch (e) {
+          print(
+              'Error decrypting last message for group ${groupData['GroupID']}: $e');
+        }
+      }
+
+      // Update the group data with decrypted message
+      return {
+        ...groupData,
+        'lastMessage': decryptedLastMessage, // Update the original field
+        'decryptedLastMessage': decryptedLastMessage, // Add to separate field
+      };
+    } catch (e) {
+      print(
+          'Error processing group data for group ${groupData['GroupID']}: $e');
+      return groupData; // Return original data on error
+    }
+  }
+
+  bool _isAttachmentPath(String message) {
+    // Check for common attachment patterns:
+
+    // 1. Messages starting with '/' followed by random characters (encrypted file paths)
+    if (message.startsWith('/') &&
+        message.length > 10 &&
+        message.contains('=')) {
+      return true;
+    }
+
+    // 2. Messages containing file extensions (in case they're not encrypted)
+    final fileExtensionPattern = RegExp(
+        r'\.(pdf|jpg|jpeg|png|gif|bmp|webp|mp4|mov|avi|mkv|mp3|wav|doc|docx|xls|xlsx|ppt|pptx|zip|rar|txt)$',
+        caseSensitive: false);
+
+    if (fileExtensionPattern.hasMatch(message)) {
+      return true;
+    }
+
+    // 3. Messages containing attachment keywords (for plaintext attachment indicators)
+    if (message.toLowerCase().contains('attachment:') ||
+        message.toLowerCase().contains('file:') ||
+        message.toLowerCase().contains('encrypted_attachment:')) {
+      return true;
+    }
+
+    // 4. Encrypted base64 strings that are likely attachments (long strings with /)
+    if (message.contains('/') && message.contains('=') && message.length > 30) {
+      return true;
+    }
+
+    return false;
+  }
+
+  bool _looksLikeEncryptedData(String message) {
+    // Check if the message looks like Base64 encoded data (typical for encrypted content)
+    if (message.isEmpty) return false;
+
+    // Base64 pattern: contains only A-Z, a-z, 0-9, +, /, = and has reasonable length
+    final base64Pattern = RegExp(r'^[A-Za-z0-9+/]+=*$');
+
+    // Must be at least 8 characters and match Base64 pattern
+    return message.length >= 8 && base64Pattern.hasMatch(message);
+  }
+
+  /// Safe substring helper to prevent RangeError
+  String _safeSubstring(String text, int maxLength) {
+    if (text.isEmpty) return '';
+    if (text.length <= maxLength) return text;
+    return text.substring(0, maxLength);
+  }
+
+  /// Determines if a new group message should be highlighted
+  bool _shouldHighlightMessage(GroupMessage message, int currentUserId) {
+    // Don't highlight messages sent by the current user
+    if (message.senderID == currentUserId) {
+      log("📝 Not highlighting - message sent by current user");
+      return false;
+    }
+
+    // Check if current user has already seen this message
+    if (message.seenBy != null && message.seenBy!.isNotEmpty) {
+      final hasCurrentUserSeen = message.seenBy!.any((seenUser) {
+        // Handle different formats of seenBy data
+        if (seenUser is Map) {
+          final userId =
+              seenUser['userId'] ?? seenUser['userID'] ?? seenUser['id'];
+          return userId?.toString() == currentUserId.toString();
+        } else if (seenUser is int) {
+          return seenUser == currentUserId;
+        } else if (seenUser is String) {
+          return seenUser == currentUserId.toString();
+        }
+        return false;
+      });
+
+      if (hasCurrentUserSeen) {
+        log("📝 Not highlighting - current user has already seen this message");
+        return false;
+      }
+    }
+
+    // Highlight if it's a new message for the current user
+    log("📝 Highlighting new message from user ${message.senderID}");
+    return true;
   }
 
   MessageType _stringToMessageType(String type) {
@@ -2329,9 +3745,36 @@ class ChatNotifier extends StateNotifier<ChatState> {
     Future.microtask(() {
       try {
         socket.emit('join_room', chatId);
-        log('✅ Emitted join_room with chatId: $chatId');
       } catch (e) {
-        log('❌ Socket join error: $e');
+        log('Socket join error: $e');
+      }
+    });
+  }
+
+  void leaveCurrentChat() {
+    if (_currentChatId != null) {
+      _leaveChatInBackground(int.parse(_currentChatId!));
+    }
+  }
+
+  void _leaveChatInBackground(int? chatId) {
+    print("call_leaveChatInBackground");
+    Future.microtask(() {
+      try {
+        if (socket?.connected == true) {
+          socket?.emit('leave_room', chatId);
+          print('🚪 Left chat room: $chatId');
+        } else {
+          print('⚠️ Socket not connected, cannot leave room');
+        }
+      } catch (e) {
+        print('Socket leave error: $e');
+      } finally {
+        // Clean up tracking
+        // _activeRooms.remove(chatId);
+        if (_currentChatId == chatId) {
+          _currentChatId = null;
+        }
       }
     });
   }
@@ -2372,11 +3815,33 @@ class ChatNotifier extends StateNotifier<ChatState> {
         state.currentUserId,
       );
 
+      log("decryptedContentforreply$decryptedContent");
+
+      // 🎯 Parse the decrypted content - it may be a JSON object with text + replyTo
+      String actualContent = decryptedContent['text'] ?? '';
+      ReplyToMessage? replyTo;
+
+      try {
+        final parsedContent = jsonDecode(actualContent);
+        if (parsedContent is Map && parsedContent.containsKey('text')) {
+          // Content is an object with text + replyTo
+          actualContent = parsedContent['text'] ?? '';
+          if (parsedContent['replyTo'] != null) {
+            replyTo = ReplyToMessage.fromJson(
+                Map<String, dynamic>.from(parsedContent['replyTo']));
+            log('✅ Parsed replyTo from decrypted content: MessageID=${replyTo.content}');
+          }
+        }
+      } catch (e) {
+        // Content is just a plain string, not JSON
+        log('Content is plain text, not JSON object: $e');
+      }
+
       return Message(
         messageID: message.messageID,
         senderID: message.senderID,
         receiverID: message.receiverID,
-        content: decryptedContent['text'],
+        content: actualContent, // Use parsed text content
         attachment: message.attachment,
         uploadedUrls: message.uploadedUrls,
         sentAt: message.sentAt,
@@ -2393,6 +3858,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         groupReceivers: message.groupReceivers,
         isSending: false,
         error: null,
+        replyTo: replyTo, // 🎯 Include parsed replyTo
       );
     } catch (e) {
       log('Decryption failed for message ${message.messageID}, using original: $e');
@@ -2417,6 +3883,12 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
     throw Exception('PlatformFile has no bytes or path');
   }
+  // dev
+  // static const String _baseUrl = "https://dev-ebv-backend-ffafgsdhg8chbvcy.southindia-01.azurewebsites.net";
+
+  //prod
+  static const String baseUrl =
+      "https://ebv-backend-prod-djd7ehhue7fbc7ff.centralus-01.azurewebsites.net";
 
   Future<dynamic> uploadImage(files) async {
     final accessToken = await StorageServices.read('accessToken');
@@ -2430,7 +3902,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
       dio.Dio dioInstance = dio.Dio();
       final response = await dioInstance.post(
-        'https://dev-ebv-backend-ffafgsdhg8chbvcy.southindia-01.azurewebsites.net/chat/users/upload',
+        '$baseUrl/chat/users/upload',
         data: formData,
         options: dio.Options(
           headers: {
@@ -2462,18 +3934,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
             resultData['Data'].isNotEmpty) {
           final imageUrls = resultData['Data'];
           state = state.copyWith(isUpload: false);
-
-          print("ImagesUrls${resultData['Data']}");
-
-          Fluttertoast.showToast(
-            msg: "Sent",
-            toastLength: Toast.LENGTH_SHORT,
-            gravity: ToastGravity.BOTTOM,
-            backgroundColor: Colors.green,
-            textColor: Colors.white,
-            fontSize: 16.0,
-          );
-
           return imageUrls;
         } else {
           Fluttertoast.showToast(
@@ -2548,7 +4008,8 @@ class ChatNotifier extends StateNotifier<ChatState> {
       final updatedMessages = state.messages.map((message) {
         if (message.messageID == messageId) {
           return message.copyWith(
-            content: newContent,
+            messageID: messageId,
+            content: newContent.trim(),
             isEdited: true,
             editedAt: DateTime.now(),
           );
@@ -2560,7 +4021,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
       // Prepare payload
       final payload = {
-        'Content': newContent,
+        'Content': newContent.trim(),
         'MessageID': messageId,
         'receiverID': receiverId,
         'isGroupChat': isGroup,
@@ -2588,6 +4049,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
       final updatedMessage = Message.fromJson(decryptedData);
 
+      log("EditupdatedMessage${updatedMessage}");
       // Update with server response
       final finalMessages = state.messages.map((message) {
         if (message.messageID == messageId) {
@@ -2600,11 +4062,9 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
       // Emit socket event for real-time update
       socket.emit('editMessage', {
-        'MessageID': updatedMessage.messageID,
-        'Content': updatedMessage.content,
+        'MessageID': messageId,
+        'Content': updatedMessage.content.trim(),
         'receiverID': receiverId,
-        'isGroupChat': isGroup,
-        'editedAt': DateTime.now().toIso8601String(),
       });
 
       log('✅ Message edited successfully');
@@ -2633,93 +4093,134 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
   Future<void> deleteMessage({
     required int messageId,
-    required int receiverId,
-    required bool isGroup,
   }) async {
-    try {
-      log('🗑️ Deleting message: $messageId');
+    // Store original state for potential rollback
+    final List<Message> originalMessages = List<Message>.from(state.messages);
+    final List<ChatUser> originalChats = List<ChatUser>.from(state.chats);
+    bool serverDeleteSuccessful = false;
 
-      // Update locally immediately for instant feedback
-      final updatedMessages = state.messages.map((message) {
-        if (message.messageID == messageId) {
-          return message.copyWith(
-            isDeleted: true,
-            deletedAt: DateTime.now(),
-          );
-        }
-        return message;
-      }).toList();
+    try {
+      log('🗑️ Starting deletion of message ID: $messageId');
+
+      // 1. Find the message
+      final messageIndex =
+          state.messages.indexWhere((msg) => msg.messageID == messageId);
+      if (messageIndex == -1) {
+        log('⚠️ Message $messageId not found in local list');
+        return;
+      }
+      final messageToDelete = state.messages[messageIndex];
+
+      // 2. Immediately remove from local state for instant UI update
+      final updatedMessages = List<Message>.from(state.messages)
+        ..removeAt(messageIndex);
 
       state = state.copyWith(messages: updatedMessages);
+      log('✅ Message removed from local list');
 
-      // Call API to delete on server
-      final response = await ApiService().post(
-        '/chat/messages/delete',
-        {
-          'messageId': messageId,
-          'receiverId': receiverId,
-          'isGroup': isGroup,
-        },
-      );
+      // 3. Update chat list if this was the last message
+      if (state.chats.isNotEmpty) {
+        final updatedChats = List<ChatUser>.from(state.chats);
+        bool chatUpdated = false;
 
-      print("deleteresponse$response");
+        for (int i = 0; i < updatedChats.length; i++) {
+          if (updatedChats[i].messageID == messageId) {
+            // Find new last message for this chat
+            final chatId = updatedChats[i].chatID;
+            final chatMessages = updatedMessages.where((msg) {
+              return (msg.senderID == chatId &&
+                      msg.receiverID == state.currentUserId) ||
+                  (msg.receiverID == chatId &&
+                      msg.senderID == state.currentUserId);
+            }).toList();
 
-      if (response.statusCode != 200) {
-        throw Exception('Failed to delete message on server');
+            if (chatMessages.isNotEmpty) {
+              chatMessages.sort((a, b) => b.sentAt.compareTo(a.sentAt));
+              final newLastMessage = chatMessages.first;
+              updatedChats[i] = updatedChats[i].copyWith(
+                lastMessage: newLastMessage.content,
+                decryptedLastMessage: null, // Will be decrypted later
+                senderID: newLastMessage.senderID,
+                lastMessageTime: newLastMessage.sentAt,
+                iv: newLastMessage.iv,
+                encryptedAesKeyForSender:
+                    newLastMessage.encryptedAesKeyForSender,
+                encryptedAesKeyForReceiver:
+                    newLastMessage.encryptedAesKeyForReceiver,
+              );
+            } else {
+              updatedChats[i] = updatedChats[i].copyWith(
+                lastMessage: null,
+                decryptedLastMessage: null,
+                senderID: null,
+                lastMessageTime: null,
+                iv: null,
+                encryptedAesKeyForSender: null,
+                encryptedAesKeyForReceiver: null,
+              );
+            }
+            chatUpdated = true;
+          }
+        }
+
+        if (chatUpdated) {
+          state = state.copyWith(chats: updatedChats);
+          log('✅ Chat list updated');
+        }
       }
 
-      // Emit socket event for real-time update
-      socket.emit('deleteMessage', {
-        messageId,
-      });
+      // 4. Call API to delete on server
+      log('📡 Calling delete API...');
+      final response = await ApiService().post(
+        '/chat/messages/delete',
+        {'MessageID': messageId},
+      );
 
-      log('✅ Message deleted successfully');
+      if (response.statusCode != 200) {
+        throw Exception('Server returned ${response.statusCode}');
+      }
+
+      serverDeleteSuccessful = true;
+      log('✅ Message deleted on server');
+
+      // 5. Emit socket event
+      try {
+        socket.emit('deleteMessage', {'MessageID': messageId});
+        log('📢 Socket event emitted');
+      } catch (e) {
+        log('⚠️ Socket emit failed: $e');
+      }
+
+      log('🎉 Message deletion completed successfully');
     } catch (e, stackTrace) {
       log('❌ Error deleting message: $e');
       log('Stack trace: $stackTrace');
 
-      // Revert local changes on error
-      final revertedMessages = state.messages.map((message) {
-        if (message.messageID == messageId) {
-          return message.copyWith(
-            isDeleted: false,
-            deletedAt: null,
-            deleteForEveryone: false,
-          );
-        }
-        return message;
-      }).toList();
+      // Rollback only if server deletion failed
+      if (!serverDeleteSuccessful) {
+        log('↩️ Rolling back changes...');
+        state = state.copyWith(
+          messages: originalMessages,
+          chats: originalChats,
+          error: 'Failed to delete message. Please try again.',
+        );
+      }
 
-      state = state.copyWith(
-        messages: revertedMessages,
-        error: 'Failed to delete message: ${e.toString()}',
-      );
       rethrow;
     }
   }
 
   void clearError() {
+    if (!mounted) return;
+
     state = state.copyWith(error: null);
   }
 
   void clearMessages() {
     state = state.copyWith(messages: []);
   }
-
-  @override
-  void dispose() {
-    _activeUsersTimer?.cancel();
-    _typingTimer?.cancel();
-    stopActiveUsersPolling();
-    socket.disconnect();
-    super.dispose();
-  }
-
-// MARK: - Additional methods from your existing code
-// (Keep all your existing methods like sendMessage, uploadImage, etc.)
 }
 
 final chatProvider = StateNotifierProvider<ChatNotifier, ChatState>((ref) {
-  final socketService = ref.watch(socketServiceProvider);
-  return ChatNotifier(ref, socketService);
+  return ChatNotifier(ref);
 });

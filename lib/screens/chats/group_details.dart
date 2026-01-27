@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/group_model.dart';
 import '../../provider/chat_provider.dart';
+import '../../services/datetime_services.dart';
 import 'add_member.dart';
 
 class GroupDetailsScreen extends ConsumerStatefulWidget {
@@ -67,6 +68,7 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     ).then((success) {
       if (success == true) {
         ref.read(chatProvider.notifier).loadGroups();
+        ref.read(chatProvider.notifier).loadGroupMembers(widget.group.groupID);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text('Members added successfully'),
@@ -207,24 +209,6 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
               ),
             ],
           ),
-          if (group.description != null && group.description!.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                group.description!,
-                style: TextStyle(
-                  color: Colors.white.withOpacity(0.95),
-                  fontSize: 14,
-                  height: 1.4,
-                ),
-              ),
-            ),
-          ],
           const SizedBox(height: 20),
           Wrap(
             spacing: 12,
@@ -233,14 +217,13 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
               _InfoChip(
                 icon: Icons.calendar_today_rounded,
                 label: 'Created',
-                value: _formatDate(group.createdAt),
+                value: formatTimeWithAll(group.createdAt.toLocal()),
               ),
-              if (group.lastMessageTime != null)
-                _InfoChip(
-                  icon: Icons.schedule_rounded,
-                  label: 'Last active',
-                  value: _formatRelativeTime(group.lastMessageTime!),
-                ),
+              _InfoChip(
+                icon: Icons.schedule_rounded,
+                label: 'Last active',
+                value: formatTimeWithAll(group.lastMessageTime.toLocal()),
+              ),
             ],
           ),
         ],
@@ -520,29 +503,6 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     );
   }
 
-  String _formatDate(DateTime date) {
-    return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
-  }
-
-  String _formatRelativeTime(DateTime dateTime) {
-    final now = DateTime.now();
-    final difference = now.difference(dateTime);
-
-    if (difference.inSeconds < 60) {
-      return 'Just now';
-    } else if (difference.inMinutes < 60) {
-      final minutes = difference.inMinutes;
-      return '$minutes min ago';
-    } else if (difference.inHours < 24) {
-      final hours = difference.inHours;
-      return '$hours hr ago';
-    } else if (difference.inDays < 7) {
-      final days = difference.inDays;
-      return '$days day${days == 1 ? '' : 's'} ago';
-    } else {
-      return _formatDate(dateTime);
-    }
-  }
 }
 
 class _ActionCard extends StatelessWidget {

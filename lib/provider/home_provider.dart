@@ -12,7 +12,6 @@ final timeProvider = StreamProvider.autoDispose<String>((ref) async* {
   }
 });
 
-
 class HomeState {
   final List<dynamic>? menus;
   UserModel? userInfo;
@@ -62,6 +61,13 @@ class HomeNotifier extends StateNotifier<HomeState> {
       case "Admin":
         menuList = [
           {
+            "icon": 58880,
+            "menu": "Dashboard",
+            "routeName": "Dashboard",
+            "color":0xFFEAECF5,
+            "iconClr": 0xFF4E5BA6
+          },
+          {
             "icon": 59573,
             "menu": "Patient",
             "routeName": "Patient",
@@ -77,7 +83,7 @@ class HomeNotifier extends StateNotifier<HomeState> {
           },
           {
             "icon": 58880,
-            "menu": "Ebv",
+            "menu": "EBV",
             "routeName": "EBV",
             "color":0xFFCCFBEF,
             "iconClr": 0xFF15B79E
@@ -89,6 +95,13 @@ class HomeNotifier extends StateNotifier<HomeState> {
             "routeName": "Authenticator",
             "color": 0xFFD1E9FF,
             "iconClr": 0xFF2E90FA
+          },
+          {
+            "icon": 58880,
+            "menu": "Chat",
+            "routeName": "Chat",
+            "color": 0xFFCCFBEF,
+            "iconClr": 0xFF6172F3
           },
           {
             "icon":58880,
@@ -104,13 +117,12 @@ class HomeNotifier extends StateNotifier<HomeState> {
             "color": 0xFFDDD6FE,
             "iconClr": 0xFF875BF7
           },
-          {
-            "icon": 58880,
-            "menu": "Reports",
-            "routeName": "Reports",
-            "color": 0xFFE0EAFF,
-            "iconClr": 0xFF6172F3
-          },
+
+        ];
+        break;
+
+      case "patient":
+        menuList = [
           {
             "icon": 58880,
             "menu": "Dashboard",
@@ -118,31 +130,55 @@ class HomeNotifier extends StateNotifier<HomeState> {
             "color":0xFFEAECF5,
             "iconClr": 0xFF4E5BA6
           },
-        ];
-        break;
-
-      case "patient":
-        menuList = [
           {
-            "icon": "assets/home.png",
-            "menu": "MyProfile",
-            "routeName": "MyProfile",
+            "icon": 59573,
+            "menu": "Patient",
+            "routeName": "Patient",
             "color": 0xFFEFF1F5,
             "iconClr": 0xFF5D6B98
           },
           {
-            "icon": "assets/home.png",
-            "menu": "Leave",
-            "routeName": "Leave",
-            "color": 0xFFCCFBEF,
+            "icon": 58880,
+            "menu": "Appointment",
+            "routeName": "Appointment",
+            "color":0xFFE0EAFF,
+            "iconClr": 0xFF6172F3
+          },
+          {
+            "icon": 58880,
+            "menu": "EBV",
+            "routeName": "EBV",
+            "color":0xFFCCFBEF,
             "iconClr": 0xFF15B79E
           },
+
           {
-            "icon": "assets/images/users.png",
-            "menu": "Patients",
-            "routeName": "Patients",
-            "color": 0xFFEFF1F5,
-            "iconClr": 0xFF5D6B98
+            "icon": 58880,
+            "menu": "Authenticator",
+            "routeName": "Authenticator",
+            "color": 0xFFD1E9FF,
+            "iconClr": 0xFF2E90FA
+          },
+          {
+            "icon": 58880,
+            "menu": "Chat",
+            "routeName": "Chat",
+            "color": 0xFFCCFBEF,
+            "iconClr": 0xFF6172F3
+          },
+          {
+            "icon":58880,
+            "menu": "VOIP",
+            "routeName": "VOIP",
+            "color": 0xFFD3F8DF,
+            "iconClr": 0xFF16B364
+          },
+          {
+            "icon": 58880,
+            "menu": "CallHistory",
+            "routeName": "CallHistory",
+            "color": 0xFFDDD6FE,
+            "iconClr": 0xFF875BF7
           },
         ];
         break;
@@ -159,7 +195,6 @@ class HomeNotifier extends StateNotifier<HomeState> {
       state = state.copyWith(isLoading: false);
     }
   }
-
 
   void filterCall(int index) {
     state = state.copyWith(isLoading: true);
@@ -205,7 +240,6 @@ class HomeNotifier extends StateNotifier<HomeState> {
     });
   }
 
-
   Future<void> getFilterAppointments() async {
     state=state.copyWith(isLoading: true);
     try {
@@ -234,9 +268,6 @@ class HomeNotifier extends StateNotifier<HomeState> {
     }
   }
 }
-
-
-
 
 
 final homeProvider =

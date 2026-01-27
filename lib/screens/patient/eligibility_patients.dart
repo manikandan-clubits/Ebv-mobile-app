@@ -1,8 +1,9 @@
 import 'package:ebv/provider/patient_provider.dart';
-import 'package:ebv/screens/patient/view_patient.dart';
+import 'package:ebv/screens/patient/ebv_view_patient.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../provider/auth_provider.dart';
 import '../../widgets/custom_table.dart';
 
 class PatientsEligibility extends ConsumerStatefulWidget {
@@ -20,9 +21,10 @@ class _PatientsEligibilityState extends ConsumerState<PatientsEligibility> {
   void initState() {
     super.initState();
     Future.microtask(() {
-      // ref.read(patientProvider.notifier).getPatients(context);
+      ref.read(patientProvider.notifier).getEbvPatients(context);
     });
   }
+
 
   @override
   void dispose() {
@@ -82,7 +84,7 @@ class _PatientsEligibilityState extends ConsumerState<PatientsEligibility> {
           ),
         ],
       ),
-      body: state.isLoading
+      body: state.ebvLoading
           ? _buildLoadingState()
           : Column(
         children: [
@@ -486,14 +488,14 @@ class _PatientsEligibilityState extends ConsumerState<PatientsEligibility> {
                     },
                     tooltip: 'View Details',
                   ),
-                  const SizedBox(height: 8),
-                  IconButton(
-                    icon: Icon(Icons.file_copy, color: Colors.red[400], size: 24),
-                    onPressed: () {
-                      // ref.read(patientProvider.notifier).showPdfViewer(context);
-                    },
-                    tooltip: 'View Documents',
-                  ),
+                  // const SizedBox(height: 8),
+                  // IconButton(
+                  //   icon: Icon(Icons.file_copy, color: Colors.red[400], size: 24),
+                  //   onPressed: () {
+                  //     // ref.read(patientProvider.notifier).showPdfViewer(context);
+                  //   },
+                  //   tooltip: 'View Documents',
+                  // ),
                 ],
               ),
             ],

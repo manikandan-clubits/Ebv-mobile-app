@@ -6,8 +6,10 @@ import 'package:fluttertoast/fluttertoast.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../main.dart';
 import '../models/user_model.dart';
 import '../screens/auth/email_login.dart';
+import '../screens/patient/pdf_view.dart';
 import '../services/api_service.dart';
 import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart';
@@ -42,11 +44,14 @@ class PatientState {
   final List<dynamic>? patientCallHistory;
   final List<dynamic>? basicInfo;
   final dynamic patientReportData;
-  bool isLoading;
   bool contactLoading;
+  bool ebvLoading;
   final String? pdfUrl;
   bool isDownloadLoading = false;
+  bool patientLoading = false;
   UserModel? userInfo;
+  final int? loadingReportIndex;
+
   PatientState(
       {
         this.ebvPatientList,
@@ -60,11 +65,18 @@ class PatientState {
         this.pmsSearchList,
       this.userInfo,
       this.pdfUrl,
-      this.isLoading = false,
       this.contactLoading = false,
       this.isDownloadLoading = false,
+      this.ebvLoading = false,
+      this.patientLoading = false,
       this.patientReportData,
-      this.patientCallHistory});
+      this.patientCallHistory,
+      this.loadingReportIndex});
+
+  bool get isLoading => loadingReportIndex != null && loadingReportIndex != -1;
+
+  bool isLoadingIndex(int index) => loadingReportIndex == index;
+
 
   PatientState copyWith(
       {List<dynamic>? ebvPatientList,
@@ -78,11 +90,15 @@ class PatientState {
       List<dynamic>? searchList,
       List<dynamic>? patientCallHistory,
       bool isLoading = false,
+      bool ebvLoading = false,
       String? pdfUrl,
       bool isDownloadLoading = false,
       bool contactLoading = false,
+      bool patientLoading = false,
       dynamic patientReportData,
-      UserModel? userInfo
+      UserModel? userInfo,
+      int? loadingReportIndex
+
       }) {
     return PatientState(
         ebvPatientList: ebvPatientList ?? this.ebvPatientList,
@@ -90,15 +106,17 @@ class PatientState {
         filterappointments: filterappointments ?? this.filterappointments,
         insuranceInfo: insuranceInfo ?? this.insuranceInfo,
         contactInfo: contactInfo ?? this.contactInfo,
+        loadingReportIndex: loadingReportIndex ?? this.loadingReportIndex,
         basicInfo: basicInfo ?? this.basicInfo,
         pmsPatientList: pmsPatientList ?? this.pmsPatientList,
         searchList: searchList ?? this.searchList,
         pmsSearchList: searchList ?? this.pmsSearchList,
         patientCallHistory: patientCallHistory ?? this.patientCallHistory,
         patientReportData: patientReportData ?? this.patientReportData,
-        isLoading: isLoading,
         contactLoading: contactLoading,
         isDownloadLoading: isDownloadLoading,
+        patientLoading: isDownloadLoading,
+        ebvLoading: ebvLoading,
         userInfo: this.userInfo,
         pdfUrl: this.pdfUrl
     );
@@ -112,9 +130,10 @@ class PatientNotifier extends StateNotifier<PatientState> {
   void navigateToLogin(BuildContext context) async {
     await StorageServices.delete("userInfo");
     await StorageServices.delete('accessToken');
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => SignIn()),
-      (route) => false,
+    navigatorKey.currentState?.pushNamedAndRemoveUntil(
+      '/SignIn',
+          (route) => false,
+      arguments: null,
     );
 
     Fluttertoast.showToast(
@@ -157,54 +176,109 @@ class PatientNotifier extends StateNotifier<PatientState> {
   }
 
 
-  Future<String?> getBasicPdf(BuildContext context, String patientID, String type) async {
+  Future<String?> generateReport({
+    required BuildContext context,
+    required Map<String, dynamic> data,
+    required String reportType,
+    required int index,
+    bool isPracticeReport = false,
+  }) async {
     try {
+      Map<String, dynamic> params;
+      String endpoint;
+      String finalReportType;
 
-      Map<String, dynamic> params = {
-        "patientId": patientID,
-        "eligibilityId": "d836c5b0-5175-4acb-849c-d2584ff1d641",
-        "basicReport": true
-      };
+      if (isPracticeReport) {
+        // Practice Report parameters
+        params = {
+          "patientId": data['patientId'].toString(),
+          "ADACode": data['adaCode']?.toString() ?? "",
+          "CoveragePer": data['coveragePer']?.toString() ?? "",
+          "Comments": data['comments']?.toString() ?? "",
+          "Network": data['network']?.toString() ?? "",
+          "EligibilityId": data['eligibilityid']?.toString() ?? "",
+        };
+        endpoint = '/eligibility/getreportPdf';
+        finalReportType = 'Practice Report';
+      } else {
+        // Basic/Detailed Report parameters
+        params = {
+          "patientId": data['patientId'].toString(),
+          "eligibilityId": data['eligibilityid'].toString(),
+          "basicReport": reportType.toLowerCase().contains('basic'),
+        };
+        endpoint = '/eligibility/getreport';
+        finalReportType = reportType;
+      }
 
-      state = state.copyWith(isLoading: true);
+      // Start loading for specific index
+      state = state.copyWith(loadingReportIndex: index);
 
-      final response = await ApiService().post('/eligibility/getreport', params);
+      final response = await ApiService().post(endpoint, params);
 
       // Decrypt the response
-      final res = ApiService().decryptData(response.data['encryptedData']!, response.data['iv']);
-      log("Decrypted response: $res");
+      final result = ApiService().decryptData(
+          response.data['encryptedData']!,
+          response.data['iv']
+      );
+      log("Decrypted response: $result");
 
       String? pdfUrl;
 
       // Extract PDF URL from response
-      if (res is Map<String, dynamic>) {
-        if (res.containsKey('pdfUrl')) {
-          pdfUrl = res['pdfUrl'] as String?;
-        } else if (res.containsKey('url')) {
-          pdfUrl = res['url'] as String?;
-        } else if (res.containsKey('data') && res['data'] is Map) {
-          pdfUrl = res['data']['pdfUrl'] as String?;
+      if (result is Map<String, dynamic>) {
+        if (result.containsKey('pdfUrl')) {
+          pdfUrl = result['pdfUrl'] as String?;
+        } else if (result.containsKey('url')) {
+          pdfUrl = result['url'] as String?;
+        } else if (result.containsKey('data') &&
+            result['data'] is Map &&
+            result['data'].containsKey('pdfUrl')) {
+          pdfUrl = result['data']['pdfUrl'] as String?;
         }
       }
 
       // Validate and construct full URL if needed
       if (pdfUrl == null || pdfUrl.isEmpty) {
-        state = state.copyWith(isLoading: false);
+        state = state.copyWith(loadingReportIndex: -1);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to generate $finalReportType: No PDF URL received'),
+            backgroundColor: Colors.red,
+          ),
+        );
         return null;
       }
 
-      // If the URL is relative, construct the full URL
-      if (!pdfUrl.startsWith('http')) {
-        pdfUrl = 'https://dev-ebv-backend-ffafgsdhg8chbvcy.southindia-01.azurewebsites.net$pdfUrl';
-      }
+      // Construct full URL
+      pdfUrl = 'https://dev-ebv-backend-ffafgsdhg8chbvcy.southindia-01.azurewebsites.net/$pdfUrl';
 
       log("Final PDF URL: $pdfUrl");
-      state = state.copyWith(isLoading: false);
+
+      // Close bottom sheet if it's Detailed Report
+      if (reportType.toLowerCase().contains('detailed')) {
+        Navigator.pop(context);
+      }
+
+      // Show PDF viewer
+      showPdfViewer(context, pdfUrl, finalReportType);
+
+      // Reset loading state
+      state = state.copyWith(loadingReportIndex: -1);
+
       return pdfUrl;
 
     } catch (e) {
-      state = state.copyWith(isLoading: false);
-      log("Error in getBasicPdf: $e");
+      state = state.copyWith(loadingReportIndex: -1);
+      log("Error in generateReport: $e");
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to generate report: ${e.toString()}'),
+          backgroundColor: Colors.red,
+        ),
+      );
+
       return null;
     }
   }
@@ -213,115 +287,61 @@ class PatientNotifier extends StateNotifier<PatientState> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => Scaffold(
-          appBar: AppBar(
-            title: Text(
-              type,
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 16,
-                color: Colors.black,
-              ),
-            ),
-            leading: IconButton(
-              icon: Icon(Icons.arrow_back),
-              onPressed: () => Navigator.pop(context),
-            ),
-          ),
-          body: SfPdfViewer.network(
-            pdfUrl,
-            canShowHyperlinkDialog: true,
-            onDocumentLoaded: (PdfDocumentLoadedDetails details) {
-              log("PDF loaded successfully");
-            },
-            onDocumentLoadFailed: (PdfDocumentLoadFailedDetails details) {
-              log("PDF load failed: ${details.error}");
-            },
-          ),
+        builder: (context) => PdfViewerScreen(
+          pdfUrl: pdfUrl,
+          title: type,
         ),
       ),
     );
   }
 
 
-  Future<void> getPracticePdf(context,patientID) async {
-    Map<String, dynamic> params =
-    {
-      "patientId": "M4102",
-      "eligibilityId": "d836c5b0-5175-4acb-849c-d2584ff1d641",
-      "basicReport": true
-    };
-    state= state.copyWith(isLoading: true);
-    final response = await  ApiService().post('/eligibility/getreport',params);
-    final res=  ApiService().decryptData(response.data['encryptedData']!, response.data['iv']);
-    showPdfViewer(context,res['pdfUrl'],'basicReport');
-    state= state.copyWith(isLoading: false);
-  }
-
-
-  Future<void> getDetailedPdf(context,patientID,Type) async {
-    Map<String, dynamic> params =
-    {
-      "patientId": "M4102",
-      "eligibilityId": "d836c5b0-5175-4acb-849c-d2584ff1d641",
-      "basicReport": true
-    };
-    state= state.copyWith(isLoading: true);
-    final response = await  ApiService().post('/eligibility/getreport',params);
-    final res=  ApiService().decryptData(response.data['encryptedData']!, response.data['iv']);
-    showPdfViewer(context,res['pdfUrl'],Type);
-    state= state.copyWith(isLoading: false);
-  }
-
-
   getPmsPatients(context) async {
-    state = state.copyWith(isLoading: true);
+    state = state.copyWith(patientLoading: true);
     try {
       final response = await ApiService().get('/pms/get/patients', {});
       final res=  ApiService().decryptData(response.data['encryptedData']!, response.data['iv']);
       if (res != null) {
         state = state.copyWith(pmsPatientList: res['data'],pmsSearchList:res['data'] );
       }
-      else if (response.statusCode == 401) {
-        navigateToLogin(context);
-        log("Unauthorized access:${response.statusCode}");
-      }
+      // else if (response.statusCode == 401) {
+      //   navigateToLogin(context);
+      //   log("Unauthorized access:${response.statusCode}");
+      // }
       else {
         log("Unexpected response: ${response.statusCode} - ${response.data}");
       }
     } catch (e) {
       log('Error fetching patients: $e', error: e);
     } finally {
-      state = state.copyWith(isLoading: false);
+      state = state.copyWith(patientLoading: false);
     }
   }
 
-
   Future<void> getEbvPatients(context) async {
-    state = state.copyWith(isLoading: true);
+    state = state.copyWith(ebvLoading: true);
     Map<String, dynamic> params = {
       "Status": "",
       "addedFrom": "Auto",
       "LocationId": null
     };
     try {
-
       final response = await ApiService().post('/patients/getallpatients2', params);
       final res=  ApiService().decryptData(response.data['encryptedData']!, response.data['iv']);
-
+      log("getallpatients2${res}");
       if (res != null) {
         state = state.copyWith(ebvPatientList: res['data'],searchList:res['data'] );
       }
-      else if (response.statusCode == 401) {
-        navigateToLogin(context);
-      }
+      // else if (response.statusCode == 401) {
+      //   navigateToLogin(context);
+      // }
       else {
         log("Unexpected response: ${response.statusCode} - ${response.data}");
       }
     } catch (e) {
       log('Error fetching patients: $e', error: e);
     } finally {
-      state = state.copyWith(isLoading: false);
+      state = state.copyWith(ebvLoading: false);
     }
   }
 
@@ -335,9 +355,9 @@ class PatientNotifier extends StateNotifier<PatientState> {
         final List<dynamic> callHistory = res['data'];
         state = state.copyWith(patientCallHistory: callHistory.toList());
       }
-      else if (response.statusCode == 401) {
-        navigateToLogin(context);
-      }
+      // else if (response.statusCode == 401) {
+      //   navigateToLogin(context);
+      // }
     } catch (e) {
       state = state.copyWith(patientCallHistory: []);
       log('Error fetching call history: $e', error: e);
@@ -404,24 +424,24 @@ class PatientNotifier extends StateNotifier<PatientState> {
     }
   }
 
-
   Future<void> getAppointments(context) async {
     state=state.copyWith(isLoading: true);
     try {
       final response = await  ApiService().get('/pms/get/allappointments', {});
       final res=  ApiService().decryptData(response.data['encryptedData']!, response.data['iv']);
 
+      print("res$res");
       if(res !=null){
         state = state.copyWith(appointmentList: res['data'],filterappointments: res['data']);
         filterCall(3);
-      }else if(response.statusCode==401){
-        navigateToLogin(context);
       }
+      // else if(response.statusCode==401){
+      //   navigateToLogin(context);
+      // }
     } catch (e, stackTrace) {
       debugPrint(stackTrace.toString());
     }
   }
-
 
   void filterDay(DateTime selectedDate) {
     if (state.isLoading || state.appointmentList == null) {
@@ -465,10 +485,7 @@ class PatientNotifier extends StateNotifier<PatientState> {
     });
   }
 
-
-
-
-  void filterCall(int index) {
+   filterCall(int index) {
     final currentDate = DateTime.now();
     state = state.copyWith(isLoading: true);
 
@@ -525,7 +542,6 @@ class PatientNotifier extends StateNotifier<PatientState> {
       }
     });
   }
-
 
   fetchWebViewDialog() {
     WebViewController controller = WebViewController()

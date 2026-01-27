@@ -1,6 +1,4 @@
-
 import 'package:flutter/material.dart';
-
 
 class CommonDataTable<T> extends StatefulWidget {
   final List<T> dataList;
@@ -20,17 +18,17 @@ class CommonDataTable<T> extends StatefulWidget {
 }
 
 class _CommonDataTableState<T> extends State<CommonDataTable<T>> {
-
   int? rowsPerPage = 10;
 
   @override
   Widget build(BuildContext context) {
     return DataTableTheme(
       data: DataTableThemeData(
-        headingRowColor: MaterialStateProperty.all(Colors.white), // Header color
-        dataRowColor: MaterialStateProperty.all(Colors.white),        // Rows color
+        headingRowColor:
+            WidgetStateProperty.all(Colors.white), // Header color
+        dataRowColor: WidgetStateProperty.all(Colors.white), // Rows color
         decoration: BoxDecoration(
-          color: Colors.white,  // Table background color
+          color: Colors.white, // Table background color
         ),
       ),
       child: PaginatedDataTable(
@@ -38,10 +36,10 @@ class _CommonDataTableState<T> extends State<CommonDataTable<T>> {
         columns: widget.columns,
         source: widget.dataSourceBuilder(widget.dataList),
         rowsPerPage: rowsPerPage!,
-        availableRowsPerPage: const [10, 20,50],
+        availableRowsPerPage: const [10, 20, 50],
         onRowsPerPageChanged: (value) {
           setState(() {
-            rowsPerPage=value;
+            rowsPerPage = value;
           });
         },
         onPageChanged: (value) {},
@@ -53,30 +51,33 @@ class _CommonDataTableState<T> extends State<CommonDataTable<T>> {
   }
 }
 
-
 class GenericDataSource<T> extends DataTableSource {
   final List<T> _dataList;
   final List<DataCell> Function(T) buildCells;
   final Function(T) onSelect;
 
-  GenericDataSource(this._dataList, this.buildCells,this.onSelect);
+  GenericDataSource(this._dataList, this.buildCells, this.onSelect);
 
   @override
-  DataRow getRow(int index) {
-    if (index >= _dataList.length) return null!;
+  DataRow? getRow(int index) {
+    if (index >= _dataList.length) return null;
     final dataItem = _dataList[index];
     return DataRow.byIndex(
-      color: MaterialStateProperty.resolveWith<Color?>(
-            (Set<MaterialState> states) {
-          return index.isEven ? Colors.grey[200] : Colors.white; // Alternating colors
+      color: WidgetStateProperty.resolveWith<Color?>(
+        (Set<WidgetState> states) {
+          return index.isEven
+              ? Colors.grey[200]
+              : Colors.white; // Alternating colors
         },
       ),
-      index: index, cells: buildCells(dataItem),
+      index: index,
+      cells: buildCells(dataItem),
       onSelectChanged: (isSelected) {
         if (isSelected != null && isSelected) {
-          onSelect(dataItem);  // Trigger the callback with the selected item
+          onSelect(dataItem); // Trigger the callback with the selected item
         }
-      },);
+      },
+    );
   }
 
   @override

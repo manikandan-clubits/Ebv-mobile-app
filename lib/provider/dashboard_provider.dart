@@ -71,7 +71,7 @@ class DashBoardNotifier extends StateNotifier<DashBoardState> {
         dashboardList: res['patientSummary'] ?? [],
         isLoading: false,
       );
-    } catch (e, stackTrace) {
+    } catch (e) {
       state = state.copyWith(isLoading: false);
     }
   }
@@ -80,7 +80,7 @@ class DashBoardNotifier extends StateNotifier<DashBoardState> {
   Future<void>  userList() async{
     final response = await ApiService().get('/user/list',{});
     final result=  ApiService().decryptData(response.data['encryptedData']!, response.data['iv']);
-    print("result${result}");
+    print("result$result");
       state=state.copyWith(userList: result['UserList']);
   }
 

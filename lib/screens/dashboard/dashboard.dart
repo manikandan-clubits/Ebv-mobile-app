@@ -6,7 +6,7 @@ import '../../provider/dashboard_provider.dart';
 import 'package:fl_chart/fl_chart.dart';
 
 class Dashboard extends ConsumerStatefulWidget {
-  const Dashboard({Key? key}) : super(key: key);
+  const Dashboard({super.key});
 
   @override
   ConsumerState<Dashboard> createState() => _DashboardState();
@@ -44,8 +44,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
             colorScheme: const ColorScheme.light(
               primary: Color(0xFF29BFFF),
               onPrimary: Colors.white,
-            ),
-            dialogBackgroundColor: Colors.white,
+            ), dialogTheme: DialogThemeData(backgroundColor: Colors.white),
           ),
           child: child!,
         );
@@ -71,8 +70,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
             colorScheme: const ColorScheme.light(
               primary: Color(0xFF8548D0),
               onPrimary: Colors.white,
-            ),
-            dialogBackgroundColor: Colors.white,
+            ), dialogTheme: DialogThemeData(backgroundColor: Colors.white),
           ),
           child: child!,
         );
@@ -556,7 +554,7 @@ class _DashboardState extends ConsumerState<Dashboard> {
   }
 
   Widget _buildLoadingState() {
-    return Container(
+    return SizedBox(
       height: 200,
       child: Center(
         child: Column(
@@ -957,10 +955,10 @@ class ActiveInactiveChart extends StatelessWidget {
   final int inactiveCount;
 
   const ActiveInactiveChart({
-    Key? key,
+    super.key,
     required this.activeCount,
     required this.inactiveCount,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

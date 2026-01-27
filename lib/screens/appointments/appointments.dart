@@ -16,15 +16,18 @@ class Appointments extends ConsumerStatefulWidget {
 
 class _AppointmentsState extends ConsumerState<Appointments> {
 
-  int _selectedTimeFilter = 3;
-  String filterStatus = "All";
+  int _selectedTimeFilter = 0;
+  String filterStatus = "Today";
 
   @override
   void initState() {
     super.initState();
-    Future.microtask(() {
-      // ref.read(patientProvider.notifier).getAppointments(context);
+    Future.microtask(() async {
+      await ref.read(patientProvider.notifier).getAppointments(context);
+      await ref.read(patientProvider.notifier).filterCall(0);
     });
+
+
   }
 
   @override

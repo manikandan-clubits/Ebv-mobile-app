@@ -1,4 +1,4 @@
-import 'dart:developer';
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart';
 import '../models/chat_model.dart';
@@ -10,12 +10,14 @@ class ChatKeysState {
   final Map<String, ReceiverPublicKey> receiverKeys; // recvId -> ReceiverPublicKey
   final bool isLoading;
   final String? error;
+  final bool isInitialized;
 
   ChatKeysState({
     this.senderKeys,
     this.receiverKeys = const {},
     this.isLoading = false,
     this.error,
+    this.isInitialized = false,
   });
 
   ChatKeysState copyWith({
@@ -23,58 +25,164 @@ class ChatKeysState {
     Map<String, ReceiverPublicKey>? receiverKeys,
     bool? isLoading,
     String? error,
+    bool? isInitialized,
   }) {
     return ChatKeysState(
       senderKeys: senderKeys ?? this.senderKeys,
       receiverKeys: receiverKeys ?? this.receiverKeys,
       isLoading: isLoading ?? this.isLoading,
       error: error ?? this.error,
+      isInitialized: isInitialized ?? this.isInitialized,
     );
   }
 }
 
 // Provider
 class ChatKeysNotifier extends StateNotifier<ChatKeysState> {
-  ChatKeysNotifier() : super(ChatKeysState());
+  bool _isMounted = true;
+  bool _isInitializing = false;
+  bool _hasAttemptedInitialization = false;
+  Completer<void>? _initCompleter;
 
-  Future<void> verifyAuthKeys() async {
+  ChatKeysNotifier() : super(ChatKeysState()) {
+    // Don't auto-initialize in constructor
+    // Let the chat screen trigger initialization when needed
+  }
+
+  @override
+  void dispose() {
+    _isMounted = false;
+    _initCompleter?.completeError(StateError('Notifier disposed'));
+    super.dispose();
+  }
+
+  @override
+  bool get mounted => _isMounted;
+
+  // Public method to ensure initialization
+  Future<void> ensureInitialized() async {
+    // If already initialized, return immediately
+    if (state.isInitialized) {
+      if (kDebugMode) {
+        print('✅ ChatKeys already initialized, skipping');
+      }
+      return;
+    }
+
+    // If currently initializing, wait for it to complete
+    if (_isInitializing && _initCompleter != null) {
+      if (kDebugMode) {
+        print('⏳ Waiting for existing initialization to complete...');
+      }
+      await _initCompleter!.future;
+      return;
+    }
+
+    // Start initialization
+    await _initializeKeys();
+  }
+
+  Future<void> _initializeKeys() async {
+    if (_isInitializing || _hasAttemptedInitialization) return;
+
+    _isInitializing = true;
+    _hasAttemptedInitialization = true;
+    _initCompleter = Completer<void>();
+
     try {
+      if (kDebugMode) {
+        print('🔄 ChatKeysNotifier starting initialization...');
+      }
+
       state = state.copyWith(isLoading: true, error: null);
-      final response = await ApiService().get(
-        '/chat/users/verifyAuthKeys',
-        {},
+
+      // Step 1: Verify auth keys
+      await _verifyAuthKeys();
+      if (!_isMounted) {
+        _initCompleter?.completeError(StateError('Notifier disposed'));
+        return;
+      }
+
+      // Step 2: Get sender keys
+      await _getSenderChatKeys();
+      if (!_isMounted) {
+        _initCompleter?.completeError(StateError('Notifier disposed'));
+        return;
+      }
+
+      // Mark as initialized
+      state = state.copyWith(
+        isLoading: false,
+        isInitialized: true,
+        error: null,
       );
+
+      if (kDebugMode) {
+        print('✅ ChatKeysNotifier initialization complete');
+      }
+
+      _initCompleter?.complete();
+    } catch (e, stackTrace) {
+      if (kDebugMode) {
+        print('❌ ChatKeysNotifier initialization failed: $e');
+        print('Stack trace: $stackTrace');
+      }
+
+      // Reset flags to allow retry
+      _hasAttemptedInitialization = false;
+
+      state = state.copyWith(
+        isLoading: false,
+        error: 'Initialization failed: ${e.toString()}',
+        isInitialized: false,
+      );
+
+      _initCompleter?.completeError(e);
+      rethrow;
+    } finally {
+      if (_isMounted) {
+        _isInitializing = false;
+      }
+    }
+  }
+
+  Future<void> _verifyAuthKeys() async {
+    try {
+      if (kDebugMode) {
+        print('🔐 Verifying auth keys...');
+      }
+
+      final response = await ApiService().get('/chat/users/verifyAuthKeys', {});
 
       // Handle encrypted response if needed
       final encryptedData = response.data['encryptedData'];
       final iv = response.data['iv'];
 
       if (encryptedData != null && iv != null) {
-        final result = ApiService().decryptData(encryptedData, iv);
-        print('Decrypted verification result: $result');
+        final result = await ApiService().decryptData(encryptedData, iv);
+        if (kDebugMode) {
+          print('Decrypted verification result: $result');
+        }
       }
-      // If we reach here, verification was successful
-      state = state.copyWith(
-        isLoading: false,
-        error: null,
-      );
+
+      if (kDebugMode) {
+        print('✅ Auth keys verified successfully');
+      }
     } catch (error) {
-      print('Error verifying auth keys: $error');
-      state = state.copyWith(
-        isLoading: false,
-        error: 'Failed to verify auth keys: ${error.toString()}',
-      );
+      if (kDebugMode) {
+        print('❌ Error verifying auth keys: $error');
+      }
       rethrow;
     }
   }
 
-  // Get sender chat keys
-  Future<void> getSenderChatKeys() async {
-    print("CallgetSenderChatKeys");
+  Future<void> _getSenderChatKeys() async {
     try {
-      state = state.copyWith(isLoading: true, error: null);
-      final response =
-          await ApiService().post('/chat/users/getSenderChatKeys', {});
+      if (kDebugMode) {
+        print('📤 Getting sender chat keys...');
+      }
+
+      final response = await ApiService().post('/chat/users/getSenderChatKeys', {});
 
       final encryptedData = response.data['encryptedData'];
       final iv = response.data['iv'];
@@ -83,10 +191,12 @@ class ChatKeysNotifier extends StateNotifier<ChatKeysState> {
         throw Exception('Missing encrypted data or IV');
       }
 
-      final result = ApiService().decryptData(encryptedData, iv);
+      final result = await ApiService().decryptData(encryptedData, iv);
       final currentUser = result["keys"]?['currentUser'];
 
-      print("getSenderChatKeys$result");
+      if (kDebugMode) {
+        print('🔑 Sender keys response received');
+      }
 
       if (currentUser?['publicKey'] != null && currentUser?['privateKey'] != null) {
         final senderKeys = ChatKeys(
@@ -94,24 +204,19 @@ class ChatKeysNotifier extends StateNotifier<ChatKeysState> {
           privateKey: currentUser['privateKey'],
         );
 
-        print("senderKeys${senderKeys.privateKey}");
-
-        state = state.copyWith(
-          senderKeys: senderKeys,
-          isLoading: false,
-        );
+        state = state.copyWith(senderKeys: senderKeys);
 
         if (kDebugMode) {
-          print('Sender keys stored successfully');
+          print('✅ Sender keys stored successfully');
+          print('🔑 Public key: ${senderKeys.publicKey.substring(0, 20)}...');
         }
       } else {
         throw Exception('Missing public/private key data in response');
       }
     } catch (error) {
-      state = state.copyWith(
-        error: 'Failed to fetch sender keys: ${error.toString()}',
-        isLoading: false,
-      );
+      if (kDebugMode) {
+        print('❌ Failed to fetch sender keys: $error');
+      }
       rethrow;
     }
   }
@@ -133,7 +238,18 @@ class ChatKeysNotifier extends StateNotifier<ChatKeysState> {
         throw Exception('Invalid receiver ID: $receiverId');
       }
 
-      print('🔑 Fetching chat keys for receiver: $receiverIdInt');
+      if (kDebugMode) {
+        print('🔑 Fetching chat keys for receiver: $receiverIdInt');
+      }
+
+      // Check if we already have this receiver's keys
+      final receiverIdStr = receiverIdInt.toString();
+      if (state.receiverKeys.containsKey(receiverIdStr)) {
+        if (kDebugMode) {
+          print('✅ Receiver keys already cached for $receiverIdInt');
+        }
+        return;
+      }
 
       final response = await ApiService().post(
         '/chat/users/getRecieversChatKeys',
@@ -144,17 +260,16 @@ class ChatKeysNotifier extends StateNotifier<ChatKeysState> {
         throw Exception('No response data received');
       }
 
-      print('🔑 Raw response: ${response.data}');
-
       // Handle encrypted response
       dynamic result = response.data;
       final encryptedData = response.data['encryptedData'];
       final iv = response.data['iv'];
 
       if (encryptedData != null && iv != null) {
-        print('🔑 Decrypting encrypted response...');
-        result = ApiService().decryptData(encryptedData, iv);
-        print('🔑 Decrypted result: $result');
+        if (kDebugMode) {
+          print('🔑 Decrypting encrypted response...');
+        }
+        result = await ApiService().decryptData(encryptedData, iv);
       }
 
       // Try different response structures
@@ -173,8 +288,6 @@ class ChatKeysNotifier extends StateNotifier<ChatKeysState> {
         }
       }
 
-      print('🔑 Extracted user data: $currentUser');
-
       // Get public key from different possible field names
       final publicKey = currentUser?['publicKey'] ??
           currentUser?['PublicKey'] ??
@@ -182,36 +295,45 @@ class ChatKeysNotifier extends StateNotifier<ChatKeysState> {
           currentUser?['public_key'];
 
       if (publicKey != null && publicKey is String && publicKey.isNotEmpty) {
-        final String keyString = receiverIdInt.toString();
+        final receiverKey = ReceiverPublicKey(
+          publicKey: publicKey,
+          recvId: receiverIdInt,
+        );
 
-        // Check what type your state expects
-        // If it expects ReceiverPublicKey, use that
         state = state.copyWith(
           receiverKeys: {
             ...state.receiverKeys,
-            keyString: ReceiverPublicKey(  // Changed to ReceiverPublicKey
-              publicKey: publicKey, recvId: receiverIdInt,
-            ),
+            receiverIdStr: receiverKey,
           },
         );
 
-        print('✅ Successfully stored receiver key for user $receiverIdInt');
+        if (kDebugMode) {
+          print('✅ Successfully stored receiver key for user $receiverIdInt');
+          print('🔑 Public key: ${publicKey.substring(0, 20)}...');
+        }
       } else {
-        print('⚠️ Could not find valid public key in response');
-        print('⚠️ CurrentUser data: $currentUser');
+        if (kDebugMode) {
+          print('⚠️ Could not find valid public key in response');
+          print('⚠️ CurrentUser data: $currentUser');
+        }
         throw Exception('Missing or invalid public key in response');
       }
     } catch (e, stackTrace) {
-      print('❌ Error fetching receiver chat keys: $e');
-      print('❌ Stack trace: $stackTrace');
-      rethrow;
+      if (kDebugMode) {
+        print('❌ Error fetching receiver chat keys: $e');
+        print('❌ Stack trace: $stackTrace');
+      }
+      // Don't rethrow - just log and continue
     }
   }
 
   // Get receiver public key by ID
   String? getReceiverPublicKey(String recvId) {
-    print("receiverKeyspublicKey$recvId${state.receiverKeys[recvId]?.publicKey}");
-    return state.receiverKeys[recvId]?.publicKey;
+    final key = state.receiverKeys[recvId]?.publicKey;
+    if (kDebugMode) {
+      print('🔑 Getting receiver public key for $recvId: ${key != null ? "Found" : "Not found"}');
+    }
+    return key;
   }
 
   // Get sender public key
@@ -221,18 +343,22 @@ class ChatKeysNotifier extends StateNotifier<ChatKeysState> {
   String? get senderPrivateKey => state.senderKeys?.privateKey;
 
   // Clear all keys (for logout)
-  void clearAllKeys() {
+   clearAllKeys() {
     state = ChatKeysState();
+    _hasAttemptedInitialization = false;
+    _initCompleter = null;
   }
 
   // Clear error
   void clearError() {
     state = state.copyWith(error: null);
   }
+
+  // Check if initialized
+  bool get isInitialized => state.isInitialized;
 }
 
 // Provider declaration
-final chatKeysProvider =
-    StateNotifierProvider<ChatKeysNotifier, ChatKeysState>((ref) {
+final chatKeysProvider = StateNotifierProvider<ChatKeysNotifier, ChatKeysState>((ref) {
   return ChatKeysNotifier();
 });

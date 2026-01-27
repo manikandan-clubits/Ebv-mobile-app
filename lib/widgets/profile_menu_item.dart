@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 
 class ProfileMenuItem extends StatelessWidget {
@@ -62,10 +61,10 @@ class ProfileMenuItem extends StatelessWidget {
         ),
         trailing: showArrow
             ? Icon(
-          Icons.arrow_forward_ios_rounded,
-          color: Colors.grey[400],
-          size: 18,
-        )
+                Icons.arrow_forward_ios_rounded,
+                color: Colors.grey[400],
+                size: 18,
+              )
             : null,
         onTap: onTap,
         shape: RoundedRectangleBorder(

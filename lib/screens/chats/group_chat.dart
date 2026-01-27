@@ -5,11 +5,14 @@ import 'package:ebv/models/group_model.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 import '../../provider/chat_encrpt_provider.dart';
 import '../../provider/chat_provider.dart';
+import '../../provider/socket_provider.dart';
+import '../../services/datetime_services.dart';
 import 'group_details.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:file_picker/file_picker.dart';
@@ -19,7 +22,6 @@ import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'dart:io';
 
 import 'package:path/path.dart' as path;
-
 
 class GroupChatScreen extends ConsumerStatefulWidget {
   final GroupChat group;
@@ -34,171 +36,164 @@ class GroupChatScreen extends ConsumerStatefulWidget {
 }
 
 class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
-  final TextEditingController _messageController = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
-  final ImagePicker _imagePicker = ImagePicker();
-  final List<PlatformFile> _selectedFiles = [];
-  bool _isMounted = false;
-  bool _showSendButton = false;
-  bool _initialized = false;
-  List urls = [];
+  final _messageController = TextEditingController();
+  final _scrollController = ScrollController();
+  final _selectedFiles = <PlatformFile>[];
+  final _attachmentUrls = <String>[];
   bool _isUploading = false;
-
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_isMounted && !_initialized) {
-      _initialized = true;
-      _initializeChatKeys();
-      Future.microtask(() async {
-        final chatNotifier = ref.read(chatProvider.notifier);
-        await chatNotifier.loadGroupMessages(widget.group.groupID);
-        await chatNotifier.loadGroupMembers(widget.group.groupID);
-        _scrollToBottom();
-      });
-    }
-  }
+  bool _isDisposed = false;
+  GroupMessage? _replyingToMessage; // 🎯 Track reply state
 
   @override
   void initState() {
     super.initState();
-    _isMounted = true;
-
-    _messageController.addListener(() {
-      if (_isMounted) {
-        setState(() {
-          _showSendButton = _messageController.text.trim().isNotEmpty;
-        });
-      }
-    });
+    _initializeChat();
   }
 
-
-  Future<void> _initializeChatKeys() async {
-    if (_disposed) return;
+  Future<void> _initializeChat() async {
+    if (_isDisposed) return;
 
     try {
-      final chatKeysNotifier = ref.read(chatKeysProvider.notifier);
-      final chatKeysState = ref.read(chatKeysProvider);
+      // Set current group ID for auto-marking messages as seen - use microtask to avoid build lifecycle issues
+      Future.microtask(() {
+        if (mounted) {
+          try {
+            final chatNotifier = ref.read(chatProvider.notifier);
+            chatNotifier.setCurrentGroupId(widget.group.groupID);
+            chatNotifier.setGrpCurrentChatContext();
+            // ref.read(chatProvider.notifier).loadGroupMembers(widget.group.groupID);
+          } catch (e) {
+            print('Error setting group ID: $e');
+          }
+        }
+      });
 
-      // Add delay to prevent race conditions
-      await Future.delayed(Duration(milliseconds: 100));
+      // Initialize encryption (timeout after 3 seconds)
+      await Future.any([
+        ref.read(chatKeysProvider.notifier).ensureInitialized(),
+        Future.delayed(Duration(seconds: 3)),
+      ]);
 
-      if (_disposed) return;
+      // Load chat data
+      await Future.wait([
+        ref.read(chatProvider.notifier).loadGroupMessages(widget.group.groupID),
+        ref.read(chatProvider.notifier).loadGroupMembers(widget.group.groupID),
+      ]);
 
-      // Verify auth keys
-      await chatKeysNotifier.verifyAuthKeys();
-      log('✅ Auth keys verified');
-
-      if (_disposed) return;
-
-      // Get sender keys
-      if (chatKeysState.senderKeys == null) {
-        log('📤 Getting sender chat keys...');
-        await chatKeysNotifier.getSenderChatKeys();
-        log('✅ Sender chat keys retrieved');
-      } else {
-        log('📤 Sender keys already available');
-      }
-
+      // Scroll to bottom
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_isDisposed && _scrollController.hasClients) {
+          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+        }
+      });
     } catch (e) {
-      if (!_disposed) {
-        log('❌ Error initializing chat keys: $e');
-      }
+      log('Chat init error: $e');
     }
   }
-
-  bool _disposed = false;
 
   @override
   void dispose() {
-    _disposed = true;
-    _isMounted = false;
+    _isDisposed = true;
     _messageController.dispose();
-    super.dispose();
-  }
+    _scrollController.dispose();
 
-
-  void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_isMounted || !_scrollController.hasClients) return;
-
+    // Stop active users polling when leaving group chat screen
+    if (mounted) {
       try {
-        final position = _scrollController.position;
-
-        // For chat apps, usually we want to scroll to the newest message
-        // Try maxScrollExtent first (for normal ListView)
-        // If that's at 0, try minScrollExtent (for reverse: true ListView)
-        double targetPosition;
-
-        if (position.maxScrollExtent > 0) {
-          targetPosition = position.maxScrollExtent;
-        } else if (position.minScrollExtent < 0) {
-          targetPosition = position.minScrollExtent;
-        } else {
-          targetPosition = 0;
-        }
-
-        // Check if we're already at the target position
-        final currentPosition = position.pixels;
-        final distanceToTarget = (targetPosition - currentPosition).abs();
-
-        if (distanceToTarget > 1.0) {
-          _scrollController.animateTo(
-            targetPosition,
-            duration: Duration(milliseconds: 600),
-            curve: Curves.easeOut,
-          );
-        }
+        ref.read(chatProvider.notifier).stopActiveUsersPolling();
       } catch (e) {
-        log('Error scrolling to bottom: $e');
-      }
-    });
-  }
-
-
-  void _sendMessage() async {
-    final message = _messageController.text.trim();
-    List<dynamic> urls = [];
-    if (message.isEmpty) return;
-
-    if (_selectedFiles.isNotEmpty) {
-      setState(() {
-        _isUploading = true;
-      });
-      try {
-        urls =
-        await ref.read(chatProvider.notifier).uploadImage(_selectedFiles);
-      } catch (e) {
-        log('Error uploading files: $e');
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to upload files: $e')),
-        );
-      } finally {
-        setState(() {
-          _isUploading = false;
-        });
+        print('Error stopping active users polling: $e');
       }
     }
 
-    final chatState = ref.watch(chatProvider);
-      ref.read(chatProvider.notifier).sendMessage(
-        currentUserId: chatState.currentUserId!,
-        type: MessageType.text,
-        chatId: 0,
-        author: chatState.currentUserName,
-        uploadUrl: urls.isNotEmpty ? urls : [],
-        selectedFiles: _selectedFiles,
-        groupId: widget.group.groupID,
-        content: message,
-      );
+    super.dispose();
+  }
+
+  void _sendMessage() async {
+    final message = _messageController.text.trim();
+    if (message.isEmpty && _selectedFiles.isEmpty) return;
+
+    // Prevent multiple sends
+    if (_isUploading) {
+      log('⚠️ Already uploading, ignoring send request');
+      return;
+    }
+
+    List<dynamic> uploadedUrls = [];
+
+    try {
+      // Set uploading state
+      setState(() {
+        _isUploading = true;
+      });
+
+      // Check socket connection first
+      final socketService = ref.read(socketServiceProvider);
+      if (!socketService.isConnected) {
+        log('⚠️ Socket not connected, attempting to connect...');
+        socketService.connect();
+        await Future.delayed(Duration(milliseconds: 1000));
+        
+        if (!socketService.isConnected) {
+          throw Exception('Unable to connect to server. Please check your internet connection.');
+        }
+      }
+
+      // Upload files if any
+      if (_selectedFiles.isNotEmpty) {
+        log('📤 Uploading ${_selectedFiles.length} files...');
+        uploadedUrls =
+            await ref.read(chatProvider.notifier).uploadImage(_selectedFiles);
+        log('✅ Files uploaded: ${uploadedUrls.length}');
+      }
+
+      final chatState = ref.read(chatProvider);
+      if (chatState.currentUserId == null) {
+        throw Exception('User not authenticated');
+      }
+
+      // 🎯 Prepare replyTo data if replying
+      Map<String, dynamic>? replyToData;
+      if (_replyingToMessage != null) {
+        replyToData = {
+          "MessageID": _replyingToMessage!.messageID,
+          "SenderID": _replyingToMessage!.senderID,
+          "Content": _replyingToMessage!.content ?? '',
+          "SentAt": _replyingToMessage!.sentAt.toIso8601String(),
+          "file": jsonEncode(_replyingToMessage!.uploadedUrls ?? []),
+        };
+      }
+
+      log('📤 Sending group message: groupId=${widget.group.groupID}, userId=${chatState.currentUserId}, content=$message, files=${uploadedUrls.length}');
+
+      // Send message
+      await ref.read(chatProvider.notifier).sendMessage(
+            currentUserId: chatState.currentUserId!,
+            type: _selectedFiles.isNotEmpty
+                ? MessageType.image
+                : MessageType.text,
+            chatId: 0,
+            author: chatState.currentUserName ?? 'User',
+            uploadUrl: uploadedUrls,
+            selectedFiles: _selectedFiles,
+            groupId: widget.group.groupID,
+            content: message,
+            replyTo: replyToData, // 🎯 Pass reply data
+          );
+
+      log('✅ Group message sent successfully');
+
+      // Clear inputs
       _selectedFiles.clear();
       _messageController.clear();
-      _scrollToBottom();
+      setState(() {
+        _replyingToMessage = null; // 🎯 Clear reply state
+        _isUploading = false;
+      });
 
+      // Scroll to bottom
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scrollController.hasClients) {
+        if (mounted && _scrollController.hasClients) {
           _scrollController.animateTo(
             _scrollController.position.maxScrollExtent,
             duration: const Duration(milliseconds: 300),
@@ -206,18 +201,134 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
           );
         }
       });
+    } catch (e) {
+      log('❌ Error sending group message: $e');
+      setState(() {
+        _isUploading = false;
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to send: ${e.toString().split('\n').first}'),
+            backgroundColor: Colors.red,
+            duration: Duration(seconds: 3),
+            action: SnackBarAction(
+              label: 'Retry',
+              textColor: Colors.white,
+              onPressed: () {
+                // Restore message and retry
+                _messageController.text = message;
+                _sendMessage();
+              },
+            ),
+          ),
+        );
+      }
     }
+  }
 
+  void _showMessageOptions(GroupMessage message, bool isMe) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext context) {
+        return SafeArea(
+          child: Container(
+            margin: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: Icon(Icons.reply, color: Colors.deepPurple),
+                  title: Text('Reply'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    setState(() {
+                      _replyingToMessage = message;
+                    });
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 
+  Widget _buildReplyIndicator(ReplyToMessage replyMsg, bool isMe) {
+    final hasAttachment = replyMsg.file != null &&
+        replyMsg.file!.isNotEmpty &&
+        replyMsg.file != '[]';
+    final replyContent = hasAttachment && replyMsg.content.toString().isEmpty
+        ? '📎 Attachment'
+        : replyMsg.content;
 
-
-  void _showGroupMembers() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => GroupDetailsScreen(
-          group: widget.group,
+    return Container(
+      margin: EdgeInsets.only(bottom: 8),
+      padding: EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: isMe ? Colors.white.withOpacity(0.15) : Colors.grey.shade300,
+        borderRadius: BorderRadius.circular(8),
+        border: Border(
+          left: BorderSide(
+            color: isMe
+                ? Colors.white.withOpacity(0.8)
+                : Colors.deepPurple.withOpacity(0.8),
+            width: 3,
+          ),
         ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            replyMsg.senderID.toString() ==
+                    ref.read(chatProvider).currentUserId.toString()
+                ? 'You'
+                : 'User',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: isMe ? Colors.white.withOpacity(0.9) : Colors.deepPurple,
+            ),
+          ),
+          SizedBox(height: 3),
+          Row(
+            children: [
+              if (hasAttachment)
+                Padding(
+                  padding: EdgeInsets.only(right: 6),
+                  child: Icon(
+                    Icons.attach_file,
+                    size: 14,
+                    color: isMe
+                        ? Colors.white.withOpacity(0.7)
+                        : Colors.grey.shade600,
+                  ),
+                ),
+              Expanded(
+                child: Text(
+                  replyContent.toString(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: isMe
+                        ? Colors.white.withOpacity(0.8)
+                        : Colors.grey.shade700,
+                    height: 1.3,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -276,109 +387,141 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
     final attachments = getAttachments(message);
     final hasAttachments = attachments != null && attachments.isNotEmpty;
     final author = message.author ?? 'Unknown User';
-    final authorInitial = author.isNotEmpty ? author.substring(0, 1).toUpperCase() : '?';
     final content = message.content ?? '';
     final hasContent = content.isNotEmpty;
     final sentAt = message.sentAt;
-    final formattedTime = _formatMessageTime(sentAt);
 
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
-      child: Row(
-        mainAxisAlignment: isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Flexible(
-            child: Column(
-              crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-              children: [
-                if (!isMe)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4, left: 12),
-                    child: Text(
-                      author,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.grey.shade700,
-                      ),
-                    ),
-                  ),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: isMe ? const Color(0xFF6a11cb) : Colors.white,
-                    borderRadius: BorderRadius.only(
-                      topLeft: const Radius.circular(20),
-                      topRight: const Radius.circular(20),
-                      bottomLeft: isMe ? const Radius.circular(20) : const Radius.circular(4),
-                      bottomRight: isMe ? const Radius.circular(4) : const Radius.circular(20),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.1),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (hasContent)
-                        Text(
-                          content,
-                          style: TextStyle(
-                            color: isMe ? Colors.white : Colors.black87,
-                            fontSize: 16,
-                            height: 1.4,
-                          ),
+    // 🎯 Parse reply data from content
+    ReplyToMessage? replyToMessage = message.replyTo;
+    String displayContent = content;
+
+    // If replyTo is not already set in the model, try to parse it from content (backward compatibility)
+    if (replyToMessage == null) {
+      try {
+        if (content.isNotEmpty) {
+          final decoded = jsonDecode(content);
+          if (decoded is Map && decoded.containsKey('text')) {
+            displayContent = decoded['text'] ?? '';
+            if (decoded.containsKey('replyTo') && decoded['replyTo'] != null) {
+              replyToMessage = ReplyToMessage.fromJson(decoded['replyTo']);
+            }
+          }
+        }
+      } catch (e) {
+        // Content is plain text, not JSON
+        displayContent = content;
+      }
+    } else {
+      // If we used message.replyTo, we still need to handle potential JSON content if the content wasn't cleaned
+      try {
+        if (content.isNotEmpty && content.trim().startsWith('{')) {
+          final decoded = jsonDecode(content);
+          if (decoded is Map && decoded.containsKey('text')) {
+            displayContent = decoded['text'] ?? '';
+          }
+        }
+      } catch (e) {
+        // Content is plain text
+      }
+    }
+
+    return GestureDetector(
+      onLongPress: () => _showMessageOptions(message, isMe),
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
+        child: Row(
+          mainAxisAlignment:
+              isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Flexible(
+              child: Column(
+                crossAxisAlignment:
+                    isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                children: [
+                  if (!isMe)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4, left: 12),
+                      child: Text(
+                        author,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.grey.shade700,
                         ),
-                      if (hasAttachments) ...[
-                        if (hasContent) const SizedBox(height: 12),
-                        Column(
-                          children: attachments!.map((url) {
-                            if (isImageUrl(url)) {
-                              return _buildImageAttachment(url);
-                            } else {
-                              return _buildFileAttachment(url);
-                            }
-                          }).toList(),
+                      ),
+                    ),
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: isMe ? const Color(0xFF6a11cb) : Colors.white,
+                      borderRadius: BorderRadius.only(
+                        topLeft: const Radius.circular(20),
+                        topRight: const Radius.circular(20),
+                        bottomLeft: isMe
+                            ? const Radius.circular(20)
+                            : const Radius.circular(4),
+                        bottomRight: isMe
+                            ? const Radius.circular(4)
+                            : const Radius.circular(20),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.1),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
                         ),
                       ],
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 12, right: 12),
-                  child: Text(
-                    formattedTime,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: Colors.grey.shade500,
-                      fontWeight: FontWeight.w500,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // 🎯 Reply indicator
+                        if (replyToMessage != null)
+                          _buildReplyIndicator(replyToMessage, isMe),
+
+                        if (hasContent)
+                          Text(
+                            displayContent,
+                            style: TextStyle(
+                              color: isMe ? Colors.white : Colors.black87,
+                              fontSize: 16,
+                              height: 1.4,
+                            ),
+                          ),
+                        if (hasAttachments) ...[
+                          if (hasContent) const SizedBox(height: 12),
+                          Column(
+                            children: attachments.map((url) {
+                              if (isImageUrl(url)) {
+                                return _buildImageAttachment(url);
+                              } else {
+                                return _buildFileAttachment(url);
+                              }
+                            }).toList(),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                ),
-              ],
+                  Padding(
+                    padding: EdgeInsets.only(top: 4, left: 12, right: 12),
+                    child: Text(
+                      formatTimeWithAll(sentAt.toLocal()),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey.shade500,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
-  }
-// Make sure your _formatMessageTime method can handle DateTime
-  String _formatMessageTime(DateTime dateTime) {
-    // Add null safety to your time formatting method
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final messageDate = DateTime(dateTime.year, dateTime.month, dateTime.day);
-
-    if (messageDate == today) {
-      return '${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
-    } else {
-      return '${dateTime.day}/${dateTime.month}/${dateTime.year}';
-    }
   }
 
   Widget _buildImageAttachment(String imageUrl) {
@@ -409,7 +552,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
                       child: CircularProgressIndicator(
                         value: loadingProgress.expectedTotalBytes != null
                             ? loadingProgress.cumulativeBytesLoaded /
-                            loadingProgress.expectedTotalBytes!
+                                loadingProgress.expectedTotalBytes!
                             : null,
                       ),
                     ),
@@ -499,7 +642,6 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
               ),
             ),
             SizedBox(width: 12),
-
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -656,7 +798,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
                     child: CircularProgressIndicator(
                       value: loadingProgress.expectedTotalBytes != null
                           ? loadingProgress.cumulativeBytesLoaded /
-                          loadingProgress.expectedTotalBytes!
+                              loadingProgress.expectedTotalBytes!
                           : null,
                     ),
                   );
@@ -741,13 +883,11 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
       print('File downloaded successfully: $filePath (${fileLength} bytes)');
 
       return file;
-
     } on http.ClientException catch (e) {
       throw Exception('Network error: ${e.message}');
     } on SocketException catch (e) {
       throw Exception('Network connection failed: ${e.message}');
-    }
-    catch (e) {
+    } catch (e) {
       throw Exception('Download failed: $e');
     }
   }
@@ -791,7 +931,6 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
     return ''; // No extension
   }
 
-
   Future<bool> _checkAndRequestPermission() async {
     try {
       var status = await Permission.storage.status;
@@ -818,7 +957,8 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('Permission Required'),
-        content: const Text('Storage permission is required to select files. Please enable it in app settings.'),
+        content: const Text(
+            'Storage permission is required to select files. Please enable it in app settings.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -838,18 +978,29 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
 
   Future<void> pickDocuments() async {
     final permissionStatus = await _checkAndRequestPermission();
-    if (permissionStatus) {
+    if (!permissionStatus) {
+      print('Document picker: Permission denied');
       return;
     }
     _selectedFiles.clear();
     try {
       FilePickerResult? result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'jpg', 'png'],
+        allowedExtensions: [
+          'pdf',
+          'doc',
+          'docx',
+          'xls',
+          'xlsx',
+          'txt',
+          'jpg',
+          'png'
+        ],
         allowMultiple: true,
       );
 
       if (result != null && result.files.isNotEmpty) {
+        print('Document picker: Selected ${result.files.length} files');
         setState(() {
           _selectedFiles.addAll(result.files);
           // _messageController.text = result.files.first.name;
@@ -861,9 +1012,11 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
             _selectedFiles.add(file);
           });
         }
+      } else {
+        print('Document picker: No files selected');
       }
     } catch (e) {
-      print("Failed to pick documents");
+      print("Failed to pick documents: $e");
     }
   }
 
@@ -885,7 +1038,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
         imageQuality: 90,
       );
 
-      if (image != null && _isMounted) {
+      if (image != null) {
         print("Processing captured image...");
         final platformFile = await _convertXFileToPlatformFile(image);
         setState(() {
@@ -912,7 +1065,6 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
       path: xFile.path,
     );
   }
-
 
   Widget _buildSelectedFilesPreview() {
     if (_selectedFiles.isEmpty) return const SizedBox();
@@ -987,7 +1139,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
                     onTap: () {
                       setState(() {
                         _selectedFiles.clear();
-                        urls.clear();
+                        _attachmentUrls.clear();
                       });
                     },
                     borderRadius: BorderRadius.circular(8),
@@ -1054,7 +1206,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
               if (_selectedFiles.length >= 3)
                 Container(
                   padding:
-                  const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   decoration: BoxDecoration(
                     color: Colors.orange.shade50,
                     borderRadius: BorderRadius.circular(4),
@@ -1075,6 +1227,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
       ),
     );
   }
+
   Widget _buildFilePreview(PlatformFile file, int index) {
     final sizeInMB = (file.size / (1024 * 1024)).toStringAsFixed(2);
     final extension = file.extension?.toLowerCase() ?? 'unknown';
@@ -1121,7 +1274,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
               ),
               Container(
                 padding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: Colors.grey.shade50,
                   borderRadius: const BorderRadius.only(
@@ -1194,28 +1347,21 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
     );
   }
 
-
-
 // Helper function to truncate file names
   String _truncateFileName(String fileName, int maxLength) {
     if (fileName.length <= maxLength) return fileName;
     final extension = fileName.split('.').last;
-    final nameWithoutExtension = fileName.substring(0, fileName.lastIndexOf('.'));
-    final truncatedName = nameWithoutExtension.substring(0, maxLength - extension.length - 1);
+    final nameWithoutExtension =
+        fileName.substring(0, fileName.lastIndexOf('.'));
+    final truncatedName =
+        nameWithoutExtension.substring(0, maxLength - extension.length - 1);
     return '$truncatedName….$extension';
   }
-
 
 // Helper methods for file handling
   String _getFileExtension(String fileName) {
     final parts = fileName.split('.');
     return parts.length > 1 ? parts.last.toLowerCase() : 'file';
-  }
-
-  bool _isImageFile(String fileName) {
-    final imageExtensions = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'];
-    final ext = _getFileExtension(fileName);
-    return imageExtensions.contains(ext);
   }
 
   Color _getFileColor(String extension) {
@@ -1264,7 +1410,6 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
     }
   }
 
-
   String _formatFileSize(int bytes) {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1048576) return '${(bytes / 1024).toStringAsFixed(1)} KB';
@@ -1312,7 +1457,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child:
-                    const Icon(Iconsax.document, color: Color(0xFF6a11cb)),
+                        const Icon(Iconsax.document, color: Color(0xFF6a11cb)),
                   ),
                   title: const Text('Document'),
                   subtitle: Text(
@@ -1351,7 +1496,6 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
       },
     );
   }
-
 
   Widget _buildEmptyState() {
     return const Center(
@@ -1433,83 +1577,74 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
     );
   }
 
-
   @override
   Widget build(BuildContext context) {
     final chatState = ref.watch(chatProvider);
     final currentUserId = chatState.currentUserId;
     final groupMessages = chatState.groupMessages;
 
-    return Scaffold(
-      body: Column(
-        children: [
-          Container(
-            padding: const EdgeInsets.only(
-              top: 30,
-              bottom: 16,
-              left: 16,
-              right: 16,
-            ),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
+    return WillPopScope(
+      onWillPop: () async {
+        // Stop active users polling when navigating back
+        ref.watch(chatProvider.notifier).stopActiveUsersPolling();
+        ref.watch(chatProvider.notifier).clearGrpCurrentChatContext();
+        return true;
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          elevation: 2,
+          backgroundColor: Colors.white,
+          leading: IconButton(
+              icon: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade100,
+                  shape: BoxShape.circle,
                 ),
-              ],
-            ),
+                child: const Icon(
+                  Icons.arrow_back_ios_new_rounded,
+                  size: 18,
+                  color: Colors.black87,
+                ),
+              ),
+              onPressed: () {
+                ref.watch(chatProvider.notifier).clearGrpCurrentChatContext();
+                Navigator.pop(context);
+              }),
+          titleSpacing: 0,
+          title: GestureDetector(
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => GroupDetailsScreen(group: widget.group),
+                ),
+              );
+            },
             child: Row(
               children: [
-                IconButton(
-                  icon: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade100,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.arrow_back_ios_new_rounded,
-                      size: 18,
-                      color: Colors.black87,
-                    ),
-                  ),
-                  onPressed: () => Navigator.pop(context),
-                ),
-                const SizedBox(width: 8),
                 // User Avatar
-                GestureDetector(
-                  onTap: (){
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => GroupDetailsScreen(group: widget.group),
-                      ),
-                    );
-                  },
-                  child: Container(
-                    width: 44,
-                    height: 44,
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [Color(0xFF6a11cb), Color(0xFF2575fc)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      shape: BoxShape.circle,
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [Color(0xFF6a11cb), Color(0xFF2575fc)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
                     ),
-                    child: Center(
-                      child: CircleAvatar(
-                        radius: 44,
-                        backgroundImage: widget.group.profilePicture.toString().isNotEmpty&&widget.group.profilePicture!=null
-                            ? NetworkImage(widget.group.profilePicture.toString())
-                            : AssetImage('assets/images/profile.png') as ImageProvider,
-                      ),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Center(
+                    child: CircleAvatar(
+                      radius: 21,
+                      backgroundColor: Colors.transparent,
+                      backgroundImage: AssetImage('assets/images/profile.png')
+                          as ImageProvider,
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1521,150 +1656,291 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
                           fontWeight: FontWeight.w600,
                           color: Colors.black87,
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Consumer(
+                        builder: (context, ref, child) {
+                          final groupState = ref.watch(chatProvider);
+                          // final groupMembers = groupState.groups
+                          //     .firstWhere(
+                          //       (g) => g.groupID == widget.group.groupID,
+                          //   orElse: () => widget.group,
+                          // );
+
+                          final activeMembers = groupState.groupMembers
+                              .map((member) => member.isActive)
+                              .length;
+
+                          return Text(
+                            '${groupState.groupMembers.length} members',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey.shade600,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),
                 ),
-                IconButton(
-                  icon: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade100,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Iconsax.call,
-                      size: 20,
-                      color: Colors.green,
-                    ),
-                  ),
-                  onPressed: () {},
-                ),
-                IconButton(
-                  icon: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade100,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Iconsax.video,
-                      size: 20,
-                      color: Colors.indigo,
-                    ),
-                  ),
-                  onPressed: () {},
-                ),
               ],
             ),
           ),
-
-
-          // Chat Messages
-          Expanded(
-            child: chatState.grpMsgLoading
-                ? _buildMemberShimmer()
-                : groupMessages.isEmpty
-                ? _buildEmptyState()
-                : RefreshIndicator(
-              onRefresh: () async {
-                await ref.read(chatProvider.notifier).loadGroupMessages(widget.group.groupID);
-              },
-              child: ListView.builder(
-                controller: _scrollController,
+          actions: [
+            IconButton(
+              icon: Container(
                 padding: const EdgeInsets.all(8),
-                itemCount: groupMessages.length,
-                itemBuilder: (context, index) {
-                  final message = groupMessages[index];
-                  final isMe = message.senderID == currentUserId;
-                  return _buildMessageBubble(message, isMe);
-                },
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade100,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Iconsax.call,
+                  size: 20,
+                  color: Colors.green,
+                ),
               ),
+              onPressed: () {
+                // _initiateGroupCall();
+              },
             ),
-          ),
-
-
-          _buildSelectedFilesPreview(),
-
-          // Message Input
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              border: Border(top: BorderSide(color: Colors.grey.shade200)),
+            IconButton(
+              icon: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade100,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Iconsax.video,
+                  size: 20,
+                  color: Colors.indigo,
+                ),
+              ),
+              onPressed: () {
+                // _initiateGroupVideoCall();
+              },
             ),
-            child: Row(
-              children: [
-                GestureDetector(
-                  onTap: _showMediaOptions,
-                  child: Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      shape: BoxShape.circle,
-                    ),
-                    child:
-                    const Icon(
-                      Iconsax.add,
-                      size: 20,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                SizedBox(width: 8,),
-                Expanded(
-                  child: TextField(
-                    controller: _messageController,
-                    enabled: !_isUploading,
-                    decoration: InputDecoration(
-                      hintText: 'Type a message...',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide.none,
-                      ),
-                      filled: true,
-                      fillColor: Colors.grey.shade100,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                    ),
-                    onSubmitted: (_) => _sendMessage,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Send Button
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  width: 48,
-                  height: 48,
-                  child: FloatingActionButton(
-                    onPressed: _sendMessage,
-                    backgroundColor: Colors.deepPurple,
-                    elevation: 0,
-                    child: _isUploading
-                        ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                            Colors.white),
+            const SizedBox(width: 8),
+          ],
+        ),
+        body: Column(
+          children: [
+            // Chat Messages
+            Expanded(
+              child: chatState.grpMsgLoading
+                  ? Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            'Loading messages',
+                            style: TextStyle(
+                              fontSize: 16,
+                              color: Colors.grey.shade600,
+                            ),
+                          ),
+                        ],
                       ),
                     )
-                        : const Icon(
-                      Iconsax.send_2,
-                      color: Colors.white,
-                      size: 20,
+                  : groupMessages.isEmpty
+                      ? _buildEmptyState()
+                      : RefreshIndicator(
+                          onRefresh: () async {
+                            await ref
+                                .read(chatProvider.notifier)
+                                .loadGroupMessages(widget.group.groupID);
+                          },
+                          child: ListView.builder(
+                            controller: _scrollController,
+                            padding: const EdgeInsets.all(8),
+                            itemCount: groupMessages.length,
+                            itemBuilder: (context, index) {
+                              final message = groupMessages[index];
+                              final isMe = message.senderID == currentUserId;
+                              return _buildMessageBubble(message, isMe);
+                            },
+                          ),
+                        ),
+            ),
+
+            _buildSelectedFilesPreview(),
+
+            // 🎯 Reply preview
+            if (_replyingToMessage != null)
+              Container(
+                margin: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                padding: EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade100,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border(
+                    left: BorderSide(
+                      color: Colors.deepPurple,
+                      width: 3,
                     ),
                   ),
                 ),
-              ],
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.reply,
+                                  size: 16, color: Colors.deepPurple),
+                              SizedBox(width: 4),
+                              Text(
+                                'Replying to ${_replyingToMessage!.author ?? "User"}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.deepPurple,
+                                ),
+                              ),
+                            ],
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            _replyingToMessage!.content ?? '📎 Attachment',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.grey.shade700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(Icons.close, size: 20),
+                      onPressed: () {
+                        setState(() {
+                          _replyingToMessage = null;
+                        });
+                      },
+                    ),
+                  ],
+                ),
+              ),
+
+            Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).padding.bottom,
+              ),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  border: Border(
+                    top: BorderSide(color: Colors.grey.shade200),
+                  ),
+                ),
+                child: Stack(
+                  children: [
+                    Row(
+                      children: [
+                        // Attachment Button
+                        GestureDetector(
+                          onTap: _isUploading ? null : _showMediaOptions,
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: Colors.black,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Iconsax.add,
+                              size: 20,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+
+                        // Message Input
+                        Expanded(
+                          child: Container(
+                            constraints: BoxConstraints(
+                              minHeight: 48,
+                              maxHeight: 120,
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade100,
+                              borderRadius: BorderRadius.circular(25),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _messageController,
+                                    maxLines: null,
+                                    enabled: !_isUploading,
+                                    onChanged: (value) {},
+                                    decoration: InputDecoration(
+                                      hintText: _isUploading
+                                          ? 'Uploading...'
+                                          : 'Type a message...',
+                                      border: InputBorder.none,
+                                      hintStyle: TextStyle(
+                                        color: _isUploading
+                                            ? Colors.grey.shade400
+                                            : Colors.grey,
+                                      ),
+                                    ),
+                                    onSubmitted: (_) => _sendMessage(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          width: 48,
+                          height: 48,
+                          child: FloatingActionButton(
+                            onPressed: _isUploading ? null : _sendMessage,
+                            backgroundColor: _isUploading 
+                                ? Colors.grey 
+                                : Colors.deepPurple,
+                            elevation: 0,
+                            child: _isUploading
+                                ? SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        Colors.white,
+                                      ),
+                                    ),
+                                  )
+                                : const Icon(
+                                    Iconsax.send_2,
+                                    color: Colors.white,
+                                    size: 20,
+                                  ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
-        ],
+            SizedBox(height: 16),
+          ],
+        ),
       ),
     );
   }
 }
-
